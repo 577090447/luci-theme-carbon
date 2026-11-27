@@ -8,33 +8,317 @@ const vm = require('node:vm');
 const carbonSrc = fs.readFileSync('htdocs/luci-static/carbon/carbon.js', 'utf8');
 const topoPath = 'htdocs/luci-static/carbon/topology.js';
 
-function loadAll({ lang = 'en', catalogue = null } = {}) {
+function createEnv({
+	lang = 'en',
+	catalogue = null,
+	reducedMotion = false,
+	hasResizeObserver = true,
+	customLogoSrc = null,
+	hasAnimate = true
+} = {}) {
 	const topoSrc = fs.readFileSync(topoPath, 'utf8');
-	const element = () => ({
-		setAttribute() {}, getAttribute: () => null, removeAttribute() {},
-		classList: { toggle() {}, contains: () => false, add() {}, remove() {} },
-		addEventListener() {}, appendChild() {}, removeChild() {}, insertBefore() {},
-		style: { setProperty() {} }, childNodes: [], dataset: {}
-	});
+	const state = { reducedMotion: !!reducedMotion, hidden: false };
+	const docListeners = new Map();
+	const winListeners = new Map();
+	const rafQueue = new Map();
+	const resizeObservers = [];
+	const animations = [];
+	let rafSeq = 0;
+
+	const addListener = (map, type, fn) => {
+		if (typeof fn !== 'function') return;
+		let set = map.get(type);
+		if (!set) map.set(type, set = new Set());
+		set.add(fn);
+	};
+	const removeListener = (map, type, fn) => {
+		const set = map.get(type);
+		if (set) set.delete(fn);
+	};
+	const dispatchFrom = (map, type, evt) => {
+		const set = map.get(type);
+		if (!set) return;
+		Array.from(set).forEach((fn) => fn(evt || { type }));
+	};
+
+	const parseClasses = (str) => String(str || '').trim().split(/\s+/).filter(Boolean);
+
+	function makeElement(tag, ns) {
+		const attrs = Object.create(null);
+		const styleProps = Object.create(null);
+		const listeners = new Map();
+		let classes = [];
+		let html = '';
+
+		const el = {
+			nodeType: 1,
+			tagName: ns ? String(tag) : String(tag || 'div').toUpperCase(),
+			namespaceURI: ns || null,
+			parentNode: null,
+			childNodes: [],
+			dataset: {},
+			title: '',
+			_connected: false,
+			_rect: null,
+			get children() {
+				return this.childNodes.filter((c) => c.nodeType === 1);
+			},
+			get isConnected() {
+				let cur = this;
+				while (cur) {
+					if (cur._connected) return true;
+					cur = cur.parentNode;
+				}
+				return false;
+			},
+			get className() {
+				return classes.join(' ');
+			},
+			set className(v) {
+				classes = parseClasses(v);
+				attrs.class = classes.join(' ');
+			},
+			classList: {
+				add(...names) {
+					names.forEach((n) => {
+						if (n && classes.indexOf(n) < 0) classes.push(n);
+					});
+					attrs.class = classes.join(' ');
+				},
+				remove(...names) {
+					classes = classes.filter((c) => names.indexOf(c) < 0);
+					attrs.class = classes.join(' ');
+				},
+				contains(n) {
+					return classes.indexOf(n) >= 0;
+				},
+				toggle(n, force) {
+					const has = classes.indexOf(n) >= 0;
+					const next = force === undefined ? !has : !!force;
+					if (next && !has) classes.push(n);
+					else if (!next && has) classes = classes.filter((c) => c !== n);
+					attrs.class = classes.join(' ');
+					return next;
+				}
+			},
+			style: {
+				setProperty(k, v) { styleProps[k] = String(v); },
+				getPropertyValue(k) { return Object.prototype.hasOwnProperty.call(styleProps, k) ? styleProps[k] : ''; },
+				removeProperty(k) { delete styleProps[k]; }
+			},
+			setAttribute(k, v) {
+				const s = String(v);
+				if (k === 'class') {
+					el.className = s;
+					return;
+				}
+				attrs[k] = s;
+				if (k === 'title') el.title = s;
+			},
+			getAttribute(k) {
+				if (k === 'class') return classes.length || Object.prototype.hasOwnProperty.call(attrs, 'class') ? classes.join(' ') : null;
+				return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null;
+			},
+			removeAttribute(k) {
+				if (k === 'class') classes = [];
+				delete attrs[k];
+			},
+			addEventListener(type, fn) { addListener(listeners, type, fn); },
+			removeEventListener(type, fn) { removeListener(listeners, type, fn); },
+			dispatchEvent(evt) { dispatchFrom(listeners, evt.type, evt); },
+			click() {
+				dispatchFrom(listeners, 'click', { type: 'click', target: el, preventDefault() {}, stopPropagation() {} });
+			},
+			appendChild(child) {
+				if (!child) return child;
+				if (child.parentNode && typeof child.parentNode.removeChild === 'function')
+					child.parentNode.removeChild(child);
+				child.parentNode = el;
+				el.childNodes.push(child);
+				return child;
+			},
+			removeChild(child) {
+				const idx = el.childNodes.indexOf(child);
+				if (idx >= 0) {
+					el.childNodes.splice(idx, 1);
+					child.parentNode = null;
+				}
+				return child;
+			},
+			insertBefore(child, ref) {
+				if (!child) return child;
+				if (child.parentNode && typeof child.parentNode.removeChild === 'function')
+					child.parentNode.removeChild(child);
+				const idx = ref ? el.childNodes.indexOf(ref) : -1;
+				child.parentNode = el;
+				if (idx >= 0) el.childNodes.splice(idx, 0, child);
+				else el.childNodes.push(child);
+				return child;
+			},
+			get textContent() {
+				if (!el.childNodes.length) return '';
+				return el.childNodes.map((c) => (c.nodeType === 3 ? c.data : c.textContent)).join('');
+			},
+			set textContent(v) {
+				el.childNodes.forEach((c) => { c.parentNode = null; });
+				el.childNodes = [];
+				html = '';
+				const s = v == null ? '' : String(v);
+				if (s !== '') el.appendChild({ nodeType: 3, data: s, parentNode: null });
+			},
+			get innerHTML() {
+				return html;
+			},
+			set innerHTML(v) {
+				el.childNodes.forEach((c) => { c.parentNode = null; });
+				el.childNodes = [];
+				html = v == null ? '' : String(v);
+			},
+			getBoundingClientRect() {
+				const r = el._rect;
+				if (!r) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+				const left = r.left || 0;
+				const top = r.top || 0;
+				const right = r.right != null ? r.right : left + (r.width || 0);
+				const bottom = r.bottom != null ? r.bottom : top + (r.height || 0);
+				return { left, top, right, bottom, width: right - left, height: bottom - top };
+			}
+		};
+
+		if (hasAnimate && !ns) {
+			el.animate = function (kf, opts) {
+				const anim = {
+					el, keyframes: kf, opts, playbackRate: 1, currentTime: 0, cancelled: false,
+					cancel() { this.cancelled = true; }
+				};
+				animations.push(anim);
+				return anim;
+			};
+		}
+		return el;
+	}
+
+	const rootEl = makeElement('html');
+	rootEl._connected = true;
+	const origRootGetAttr = rootEl.getAttribute.bind(rootEl);
+	rootEl.getAttribute = (n) => (n === 'lang' ? lang : origRootGetAttr(n));
+
+	const body = makeElement('body');
+	rootEl.appendChild(body);
+
+	let customLogoEl = null;
+	const setCustomLogo = (src) => {
+		if (src == null) {
+			customLogoEl = null;
+			return;
+		}
+		customLogoEl = makeElement('img');
+		customLogoEl.className = 'cb-brand-logo';
+		customLogoEl.setAttribute('data-custom', '');
+		customLogoEl.setAttribute('src', src);
+	};
+	if (customLogoSrc != null) setCustomLogo(customLogoSrc);
+
+	const rmListeners = new Map();
+	const rmMql = {
+		get matches() { return state.reducedMotion; },
+		addEventListener(type, fn) { addListener(rmListeners, type, fn); },
+		removeEventListener(type, fn) { removeListener(rmListeners, type, fn); }
+	};
+
 	const window = {
 		localStorage: { getItem: () => null, setItem() {} },
-		matchMedia: () => ({ matches: false, addEventListener() {} }),
-		addEventListener() {},
+		matchMedia: (q) => (String(q).indexOf('prefers-reduced-motion') >= 0
+			? rmMql
+			: { matches: false, addEventListener() {}, removeEventListener() {} }),
+		addEventListener(type, fn) { addListener(winListeners, type, fn); },
+		removeEventListener(type, fn) { removeListener(winListeners, type, fn); },
+		dispatchEvent(evt) { dispatchFrom(winListeners, evt.type, evt); },
+		requestAnimationFrame(cb) {
+			const id = ++rafSeq;
+			rafQueue.set(id, cb);
+			return id;
+		},
+		cancelAnimationFrame(id) {
+			rafQueue.delete(id);
+		},
 		atob: (b64) => Buffer.from(b64, 'base64').toString('latin1'),
 		Carbon: catalogue ? { I18N: catalogue } : undefined
 	};
+
 	const document = {
 		currentScript: { src: '/luci-static/carbon/carbon.js?v=1.2.0' },
-		documentElement: { getAttribute: (n) => (n === 'lang' ? lang : null), setAttribute() {}, classList: { toggle() {}, contains: () => false } },
-		querySelector: () => null, getElementById: () => null,
-		createElement: element, createElementNS: element, createTextNode: (t) => ({ nodeType: 3, data: t }),
-		addEventListener() {}
+		documentElement: rootEl,
+		body,
+		get hidden() { return state.hidden; },
+		querySelector: (sel) => (sel === '.cb-brand-logo[data-custom]' ? customLogoEl : null),
+		getElementById: () => null,
+		createElement: (tag) => makeElement(tag, null),
+		createElementNS: (ns, tag) => makeElement(tag, ns),
+		createTextNode: (t) => ({ nodeType: 3, data: String(t), parentNode: null }),
+		addEventListener(type, fn) { addListener(docListeners, type, fn); },
+		removeEventListener(type, fn) { removeListener(docListeners, type, fn); },
+		dispatchEvent(evt) { dispatchFrom(docListeners, evt.type, evt); }
 	};
+
+	class MockResizeObserver {
+		constructor(cb) {
+			this.cb = cb;
+			this.observed = [];
+			this.disconnected = false;
+			resizeObservers.push(this);
+		}
+		observe(target) { this.observed.push(target); }
+		unobserve(target) { this.observed = this.observed.filter((x) => x !== target); }
+		disconnect() { this.disconnected = true; this.observed = []; }
+		trigger() { if (!this.disconnected) this.cb([]); }
+	}
+
 	const ctx = { window, document, navigator: { language: lang }, Intl, Map, Set, WeakSet, setTimeout, clearTimeout, console };
+	if (hasResizeObserver) {
+		ctx.ResizeObserver = MockResizeObserver;
+		window.ResizeObserver = MockResizeObserver;
+	}
 	vm.runInNewContext(carbonSrc, ctx);
 	vm.runInNewContext(topoSrc, ctx);
-	return window.Carbon;
+
+	return {
+		C: window.Carbon,
+		window,
+		document,
+		state,
+		docListeners,
+		winListeners,
+		rmListeners,
+		rafQueue,
+		resizeObservers,
+		animations,
+		setCustomLogo,
+		setReducedMotion(val) {
+			state.reducedMotion = !!val;
+			dispatchFrom(rmListeners, 'change', { type: 'change', matches: state.reducedMotion });
+		},
+		flushRaf() {
+			const batch = Array.from(rafQueue.entries());
+			rafQueue.clear();
+			batch.forEach(([, cb]) => cb(0));
+		}
+	};
 }
+
+function loadAll(opts) {
+	return createEnv(opts).C;
+}
+
+function findAll(root, pred, out = []) {
+	if (!root) return out;
+	if (root.nodeType === 1 && pred(root)) out.push(root);
+	(root.childNodes || []).forEach((c) => findAll(c, pred, out));
+	return out;
+}
+
+const byClass = (root, cls) => findAll(root, (el) => el.classList.contains(cls));
+const oneByClass = (root, cls) => byClass(root, cls)[0] || null;
 
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
@@ -925,4 +1209,887 @@ test('topologyWires.resample caps sample count for tiny steps and avoids interme
 	const rsHuge = W.resample([[0, 0], [1e307, 0]], 5e305);
 	assert.equal(rsHuge.pts.length, 21);
 	assert.ok(rsHuge.pts.every((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2])));
+});
+
+function samplePanelModel(M, overrides = {}) {
+	const devs = Object.assign({
+		wan: { devtype: 'dsa', up: true, carrier: true, speed: '2500F' },
+		'pppoe-wan': { devtype: 'ppp', up: true, carrier: true },
+		eth2: { devtype: 'ethernet', up: true, carrier: true, speed: '1000F', 'link-supported': ['1000baseT-F'] },
+		wg0: { devtype: 'wireguard', up: true },
+		'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1', 'lan2', 'phy0-ap0', 'phy1-ap0', 'phy1-ap1', 'phy2-ap0'] },
+		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '2500F' },
+		lan2: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' }
+	}, overrides.devs || {});
+
+	const ifs = overrides.ifs || [
+		{ interface: 'loopback', up: true, proto: 'static', device: 'lo', l3_device: 'lo', route: [] },
+		{
+			interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan',
+			'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], route: []
+		},
+		{
+			interface: 'wan', up: overrides.wanUp !== false, proto: 'pppoe', device: 'wan', l3_device: 'pppoe-wan',
+			metric: 10, 'ipv4-address': [{ address: '100.64.23.18', mask: 32 }], 'dns-server': ['1.1.1.1'],
+			route: overrides.wanUp !== false ? [{ target: '0.0.0.0', mask: 0, nexthop: '100.64.0.1' }] : []
+		},
+		...(overrides.extraWan === false ? [] : [{
+			interface: 'wan2', up: overrides.wan2Up !== false, proto: 'dhcp', device: 'eth2', l3_device: 'eth2',
+			metric: 20, 'ipv4-address': [{ address: '192.168.50.2', mask: 24 }],
+			route: overrides.wan2Up !== false ? [{ target: '0.0.0.0', mask: 0, nexthop: '192.168.50.1' }] : []
+		}]),
+		...(overrides.tunnel === false ? [] : [{
+			interface: 'wg_global', up: true, proto: 'wireguard', device: 'wg0', l3_device: 'wg0',
+			metric: 5, route: [{ target: '0.0.0.0', mask: 0 }]
+		}])
+	];
+
+	const wireless = overrides.wireless !== undefined ? overrides.wireless : {
+		radio0: {
+			up: true,
+			config: { band: '2g', channel: '6', htmode: 'HT40' },
+			interfaces: [
+				{ ifname: 'phy0-ap0', config: { mode: 'ap', ssid: 'Open-2G', encryption: 'none' } }
+			]
+		},
+		radio1: {
+			up: true,
+			config: { band: '5g', channel: '36', htmode: 'HE160' },
+			interfaces: [
+				{ ifname: 'phy1-ap0', config: { mode: 'ap', ssid: 'Home-5G', encryption: 'sae-mixed' } },
+				{ ifname: 'phy1-ap1', config: { mode: 'ap', ssid: 'Guest-5G', encryption: 'psk2', disabled: '1' } }
+			]
+		},
+		radio2: {
+			up: true,
+			config: { band: '6g', channel: '37', htmode: 'HE160' },
+			interfaces: [
+				{ ifname: 'phy2-ap0', config: { mode: 'ap', ssid: 'Home-6E', encryption: 'sae' } }
+			]
+		}
+	};
+
+	const stations = overrides.stations || [
+		{ ifname: 'phy0-ap0', mac: 'aa:bb:cc:00:00:01' },
+		{ ifname: 'phy1-ap0', mac: 'aa:bb:cc:00:00:02' },
+		{ ifname: 'phy1-ap0', mac: 'aa:bb:cc:00:00:03' }
+	];
+
+	const devices = overrides.devices || [
+		{ macaddr: 'aa:bb:cc:00:00:01', hostname: 'Sensor', ipaddr: '192.168.1.10', wifi: { band: '2.4 GHz' }, wifiIfname: 'phy0-ap0', gateway: false },
+		{ macaddr: 'aa:bb:cc:00:00:02', hostname: 'Phone', ipaddr: '192.168.1.11', wifi: { band: '5 GHz' }, wifiIfname: 'phy1-ap0', gateway: false },
+		{ macaddr: 'aa:bb:cc:00:00:03', hostname: 'Laptop', ipaddr: '192.168.1.12', wifi: { band: '5 GHz' }, wifiIfname: 'phy1-ap0', gateway: false },
+		{ macaddr: 'aa:bb:cc:00:00:11', hostname: 'NAS', ipaddr: '192.168.1.20', wifi: null, gateway: false, port: 'lan1' },
+		{ macaddr: 'aa:bb:cc:00:00:12', hostname: 'Desktop', ipaddr: '192.168.1.21', wifi: null, gateway: false, port: 'lan2' }
+	];
+
+	const fdb = overrides.fdb !== undefined ? overrides.fdb : [
+		{ mac: 'aa:bb:cc:00:00:11', port: 'lan1', bridge: 'br-lan', seen: 2 },
+		{ mac: 'aa:bb:cc:00:00:12', port: 'lan2', bridge: 'br-lan', seen: 4 }
+	];
+
+	const devRates = overrides.devRates || new Map([
+		['wan', { rx: 2097152, tx: 524288 }],
+		['eth2', { rx: 0, tx: 0 }],
+		['wg0', { rx: 1048576, tx: 262144 }],
+		['phy0-ap0', { rx: 1000, tx: 4000 }],
+		['phy1-ap0', { rx: 100000, tx: 1500000 }],
+		['lan1', { rx: 50000, tx: 800000 }]
+	]);
+
+	return M.build({
+		board: { hostname: overrides.hostname || 'MainRouter', model: 'Redmi AX6000' },
+		info: { uptime: overrides.uptime != null ? overrides.uptime : 3660 },
+		ifs,
+		devs,
+		routes: overrides.routes !== undefined ? overrides.routes : (overrides.tunnel === false ? [] : [{ family: 4, dev: 'wg0', metric: 5 }]),
+		wireless,
+		stations,
+		devices,
+		fdb,
+		crowded: !!overrides.crowded,
+		devRates
+	});
+}
+
+test('TopologyPanel.structKey is invariant to dynamic telemetry updates and distinct on structural changes', () => {
+	const C = loadAll();
+	assert.equal(typeof C.TopologyPanel, 'function');
+	assert.equal(typeof C.TopologyPanel.structKey, 'function');
+	assert.equal(C.TopologyPanel.structKey(null), 'empty');
+
+	const M = C.topologyModel;
+	const m1 = samplePanelModel(M);
+	const m2 = samplePanelModel(M, {
+		uptime: 99999,
+		devRates: new Map([['wan', { rx: 50000000, tx: 12000000 }], ['lan1', { rx: 100, tx: 200 }]]),
+		stations: [
+			{ ifname: 'phy0-ap0', mac: 'aa:bb:cc:00:00:01' },
+			{ ifname: 'phy1-ap0', mac: 'aa:bb:cc:00:00:02' },
+			{ ifname: 'phy2-ap0', mac: 'aa:bb:cc:00:00:04' }
+		]
+	});
+	m2.totalDevices = 12;
+	m2.router.online = false;
+
+	assert.equal(
+		C.TopologyPanel.structKey(m1),
+		C.TopologyPanel.structKey(m2),
+		'uptime, rates, counts and online status must not change structKey'
+	);
+
+	// Structural changes produce distinct keys
+	const singleWan = samplePanelModel(M, { extraWan: false });
+	assert.notEqual(C.TopologyPanel.structKey(m1), C.TopologyPanel.structKey(singleWan), 'removing WAN changes structKey');
+
+	const aggregateWired = samplePanelModel(M, { crowded: true });
+	assert.equal(aggregateWired.wired.mode, 'aggregate');
+	assert.notEqual(C.TopologyPanel.structKey(m1), C.TopologyPanel.structKey(aggregateWired), 'ports <-> aggregate changes structKey');
+
+	const extraPort = samplePanelModel(M, {
+		devs: { lan3: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' } },
+		devices: [
+			{ macaddr: 'aa:bb:cc:00:00:11', hostname: 'NAS', ipaddr: '192.168.1.20', wifi: null, gateway: false, port: 'lan1' },
+			{ macaddr: 'aa:bb:cc:00:00:12', hostname: 'Desktop', ipaddr: '192.168.1.21', wifi: null, gateway: false, port: 'lan2' },
+			{ macaddr: 'aa:bb:cc:00:00:13', hostname: 'Printer', ipaddr: '192.168.1.22', wifi: null, gateway: false, port: 'lan3' }
+		],
+		fdb: [
+			{ mac: 'aa:bb:cc:00:00:11', port: 'lan1', bridge: 'br-lan', seen: 2 },
+			{ mac: 'aa:bb:cc:00:00:12', port: 'lan2', bridge: 'br-lan', seen: 4 },
+			{ mac: 'aa:bb:cc:00:00:13', port: 'lan3', bridge: 'br-lan', seen: 6 }
+		]
+	});
+	assert.notEqual(C.TopologyPanel.structKey(m1), C.TopologyPanel.structKey(extraPort), 'new wired port changes structKey');
+
+	const extraSsid = samplePanelModel(M, {
+		wireless: {
+			radio0: {
+				up: true,
+				config: { band: '2g', channel: '6', htmode: 'HT40' },
+				interfaces: [
+					{ ifname: 'phy0-ap0', config: { mode: 'ap', ssid: 'Open-2G', encryption: 'none' } },
+					{ ifname: 'phy0-ap1', config: { mode: 'ap', ssid: 'IoT-2G', encryption: 'psk2' } }
+				]
+			},
+			radio1: {
+				up: true,
+				config: { band: '5g', channel: '36', htmode: 'HE160' },
+				interfaces: [
+					{ ifname: 'phy1-ap0', config: { mode: 'ap', ssid: 'Home-5G', encryption: 'sae-mixed' } },
+					{ ifname: 'phy1-ap1', config: { mode: 'ap', ssid: 'Guest-5G', encryption: 'psk2', disabled: '1' } }
+				]
+			},
+			radio2: {
+				up: true,
+				config: { band: '6g', channel: '37', htmode: 'HE160' },
+				interfaces: [
+					{ ifname: 'phy2-ap0', config: { mode: 'ap', ssid: 'Home-6E', encryption: 'sae' } }
+				]
+			}
+		}
+	});
+	assert.notEqual(C.TopologyPanel.structKey(m1), C.TopologyPanel.structKey(extraSsid), 'new SSID changes structKey');
+
+	const apMode = plain(m1);
+	apMode.mode = 'ap';
+	assert.notEqual(C.TopologyPanel.structKey(m1), C.TopologyPanel.structKey(apMode), 'mode change changes structKey');
+});
+
+test('TopologyPanel updates DOM in-place without rebuilding skeleton, uses .cb-topo-count (never .cb-count), and wires click handlers cleanly', () => {
+	const env = createEnv();
+	const { C, document } = env;
+	const filterCalls = [];
+	const navCalls = [];
+	const panel = new C.TopologyPanel({
+		onFilter: (arg) => filterCalls.push(plain(arg)),
+		onNavigate: (arg) => navCalls.push(arg)
+	});
+	document.body.appendChild(panel.el);
+
+	assert.equal(panel.el.getAttribute('data-panel-key'), 'topology');
+	assert.ok(panel.el.classList.contains('cb-card'));
+	assert.ok(panel.el.classList.contains('cb-topology'));
+	assert.ok(panel.el.classList.contains('span-12'));
+
+	const m1 = samplePanelModel(C.topologyModel);
+	panel.render(m1);
+
+	// Critical contract: .cb-topo-count ONLY, NEVER .cb-count
+	const topoCount = oneByClass(panel.el, 'cb-topo-count');
+	assert.ok(topoCount, 'renders .cb-topo-count in card header');
+	assert.equal(topoCount.textContent, '5');
+	assert.equal(byClass(panel.el, 'cb-count').length, 0, 'must never emit .cb-count class');
+
+	// Online pill, uplink/tunnel/router/radio/SSID/wired content
+	assert.equal(panel.statusEl.className, 'cb-pill sm ok');
+	assert.equal(panel.statusEl.textContent, 'Online');
+	assert.equal(panel.nodes.gwKicker.textContent, 'WAN');
+	assert.equal(panel.nodes.gwTag.classList.contains('hidden'), false);
+	assert.equal(panel.nodes.gwTag.textContent, 'Via wg_global');
+	assert.equal(panel.nodes.gwTitle.textContent, '100.64.23.18');
+	assert.equal(panel.nodes.gwSub.textContent, 'PPPoE · CGNAT');
+	assert.equal(panel.nodes.dnVal.textContent, '↓ 2 MB/s');
+	assert.equal(panel.nodes.upVal.textContent, '↑ 512 KB/s');
+	assert.equal(panel.nodes.linkMeta.textContent, 'wan · 2.5G FD');
+	assert.equal(panel.nodes.tunnelBadge.classList.contains('hidden'), false);
+	assert.equal(panel.nodes.tunnelText.textContent, 'wg_global · WIREGUARD');
+	assert.equal(panel.nodes.extra.length, 1);
+	assert.equal(panel.nodes.extra[0].kicker.textContent, 'WAN2');
+	assert.equal(panel.nodes.extra[0].title.textContent, '192.168.50.2');
+	assert.equal(panel.nodes.extra[0].sub.textContent, 'Idle');
+	assert.equal(panel.nodes.rtTitle.textContent, 'MainRouter');
+	assert.equal(panel.nodes.rtModel.textContent, 'Redmi AX6000');
+	assert.equal(panel.nodes.rtIp.textContent, '192.168.1.1');
+	assert.equal(panel.nodes.rtUp.textContent, 'Uptime · 1h 1m');
+
+	// Radios & SSIDs
+	assert.equal(panel.nodes.radios.length, 3);
+	assert.equal(panel.nodes.radios[0].ssids[0].warn.classList.contains('hidden'), false, 'open SSID shows warning icon');
+	assert.equal(panel.nodes.radios[1].ssids[0].warn.classList.contains('hidden'), true, 'encrypted SSID hides warning icon');
+	assert.equal(panel.nodes.radios[1].ssids[0].count.textContent, '2 devices ›');
+	assert.equal(panel.nodes.radios[1].ssids[1].el.classList.contains('is-off'), true, 'disabled SSID marked is-off');
+	assert.equal(panel.nodes.radios[1].ssids[1].count.textContent, 'Off');
+	assert.equal(panel.nodes.wiredCount.textContent, '2 devices ›');
+	assert.equal(panel.nodes.wiredPorts.length, 2);
+	assert.equal(panel.nodes.wiredPorts[0].name.textContent, 'lan1');
+	assert.equal(panel.nodes.wiredPorts[0].speed.textContent, '2.5G FD');
+	assert.equal(panel.nodes.wiredPorts[0].count.textContent, '1 device ›');
+
+	// Click radio2 header while it has 0 clients -> onNavigate('wireless')
+	panel.nodes.radios[2].head.click();
+	assert.deepEqual(navCalls, ['wireless']);
+	assert.deepEqual(filterCalls, []);
+
+	// Snapshot skeleton node identities before second render with identical structure
+	const snap = {
+		gw: panel.nodes.gw,
+		extra0: panel.nodes.extra[0].el,
+		router: panel.nodes.router,
+		radio1: panel.nodes.radios[1].el,
+		radio2Head: panel.nodes.radios[2].head,
+		ssid5g: panel.nodes.radios[1].ssids[0].el,
+		wired: panel.nodes.wired,
+		lan1: panel.nodes.wiredPorts[0].el
+	};
+
+	// Second render with identical structure but updated uptime/rates/counts/offline state & radio2 now having 1 client
+	const m2 = samplePanelModel(C.topologyModel, {
+		uptime: 7320,
+		stations: [
+			{ ifname: 'phy0-ap0', mac: 'aa:bb:cc:00:00:01' },
+			{ ifname: 'phy1-ap0', mac: 'aa:bb:cc:00:00:02' },
+			{ ifname: 'phy1-ap0', mac: 'aa:bb:cc:00:00:03' },
+			{ ifname: 'phy2-ap0', mac: 'aa:bb:cc:00:00:04' }
+		],
+		devRates: new Map([
+			['wan', { rx: 4194304, tx: 1048576 }],
+			['eth2', { rx: 10240, tx: 2048 }],
+			['lan1', { rx: 10000, tx: 1048576 }]
+		])
+	});
+	m2.totalDevices = 6;
+	m2.router.online = false;
+	panel.render(m2);
+
+	// Skeleton DOM nodes reused in-place (strict identity)
+	assert.strictEqual(panel.nodes.gw, snap.gw);
+	assert.strictEqual(panel.nodes.extra[0].el, snap.extra0);
+	assert.strictEqual(panel.nodes.router, snap.router);
+	assert.strictEqual(panel.nodes.radios[1].el, snap.radio1);
+	assert.strictEqual(panel.nodes.radios[2].head, snap.radio2Head);
+	assert.strictEqual(panel.nodes.radios[1].ssids[0].el, snap.ssid5g);
+	assert.strictEqual(panel.nodes.wired, snap.wired);
+	assert.strictEqual(panel.nodes.wiredPorts[0].el, snap.lan1);
+
+	// Dynamic content updated in-place
+	assert.equal(topoCount.textContent, '6');
+	assert.equal(panel.statusEl.className, 'cb-pill sm bad');
+	assert.equal(panel.statusEl.textContent, 'Offline');
+	assert.equal(panel.nodes.dnVal.textContent, '↓ 4 MB/s');
+	assert.equal(panel.nodes.upVal.textContent, '↑ 1 MB/s');
+	assert.equal(panel.nodes.rtUp.textContent, 'Uptime · 2h 2m');
+
+	// Verify all click handlers
+	filterCalls.length = 0;
+	navCalls.length = 0;
+
+	panel.viewAllBtn.click();
+	assert.deepEqual(filterCalls.pop(), null, 'View devices button -> onFilter(null)');
+
+	panel.nodes.gw.click();
+	panel.nodes.extra[0].el.click();
+	panel.nodes.router.click();
+	assert.deepEqual(navCalls, ['network', 'network', 'network'], 'uplinks & router hub -> onNavigate(network)');
+	navCalls.length = 0;
+
+	// Active SSID row -> onFilter({ type: 'ssid', ifname, label })
+	panel.nodes.radios[1].ssids[0].el.click();
+	assert.deepEqual(filterCalls.pop(), { type: 'ssid', ifname: 'phy1-ap0', label: 'Home-5G · 5 GHz' });
+
+	// Disabled SSID row -> onNavigate('wireless')
+	panel.nodes.radios[1].ssids[1].el.click();
+	assert.deepEqual(navCalls.pop(), 'wireless');
+
+	// Radio header with clients > 0 -> onFilter({ type: 'radio', ifnames, label })
+	panel.nodes.radios[1].head.click();
+	assert.deepEqual(filterCalls.pop(), { type: 'radio', ifnames: ['phy1-ap0', 'phy1-ap1'], label: '5 GHz' });
+
+	// Radio2 now has 1 client after in-place update -> click uses latest model, not stale closure
+	panel.nodes.radios[2].head.click();
+	assert.deepEqual(filterCalls.pop(), { type: 'radio', ifnames: ['phy2-ap0'], label: '6 GHz' });
+
+	// Wired header -> onFilter({ type: 'wired', label: 'Wired' })
+	panel.nodes.wiredHead.click();
+	assert.deepEqual(filterCalls.pop(), { type: 'wired', label: 'Wired' });
+
+	// Specific wired port row -> onFilter({ type: 'port', port: 'lan1', label: 'lan1' })
+	panel.nodes.wiredPorts[0].el.click();
+	assert.deepEqual(filterCalls.pop(), { type: 'port', port: 'lan1', label: 'lan1' });
+
+	// Pure-wired router with aggregate mode + active port pills + logical network row
+	const pureWired = samplePanelModel(C.topologyModel, { wireless: null, crowded: true, extraWan: false, tunnel: false });
+	panel.render(pureWired);
+	assert.notStrictEqual(panel.nodes.gw, snap.gw, 'structural change rebuilds skeleton');
+	assert.equal(panel.nodes.gwKicker.textContent, 'Internet');
+	assert.equal(panel.nodes.gwTag.classList.contains('hidden'), true);
+	assert.deepEqual(
+		plain(panel.nodes.activePortPills.map((p) => p.el.textContent)),
+		['eth2 · 1G FD', 'lan1 · 2.5G FD', 'lan2 · 1G FD']
+	);
+	assert.equal(panel.nodes.networks.length, 1);
+	assert.equal(panel.nodes.networks[0].title.textContent, 'LAN');
+	panel.nodes.networks[0].el.click();
+	assert.deepEqual(navCalls.pop(), 'network');
+
+	// Wired overflow ports button (+N ports -> onFilter wired) & AP mode kicker
+	const overflowDevs = { 'br-lan': { type: 'bridge', up: true, 'bridge-members': [] } };
+	const overflowDevices = [];
+	const overflowFdb = [];
+	for (let i = 1; i <= 10; i++) {
+		const p = 'lan' + i;
+		const mac = 'aa:bb:cc:11:22:' + String(i).padStart(2, '0');
+		overflowDevs[p] = { devtype: 'dsa', up: true, carrier: true, speed: '1000F' };
+		overflowDevs['br-lan']['bridge-members'].push(p);
+		overflowDevices.push({ macaddr: mac, hostname: 'Host' + i, ipaddr: '192.168.1.' + (30 + i), wifi: null, gateway: false, port: p });
+		overflowFdb.push({ mac, port: p, bridge: 'br-lan', seen: i });
+	}
+	const overflowModel = samplePanelModel(C.topologyModel, {
+		devs: overflowDevs,
+		devices: overflowDevices,
+		fdb: overflowFdb,
+		wireless: null,
+		extraWan: false,
+		tunnel: false
+	});
+	overflowModel.mode = 'ap';
+	panel.render(overflowModel);
+	assert.equal(panel.nodes.gwKicker.textContent, 'Upstream gateway');
+	const moreBtn = oneByClass(panel.el, 'cb-topo-row-more');
+	assert.ok(moreBtn, 'wired overflow button rendered when > MAX_WIRED_PORTS');
+	assert.equal(moreBtn.textContent, '+2 ports');
+	moreBtn.click();
+	assert.deepEqual(filterCalls.pop(), { type: 'wired', label: 'Wired' });
+
+	// Rendering null resets cleanly without throwing
+	assert.doesNotThrow(() => panel.render(null));
+	assert.equal(panel.nodes, null);
+	assert.equal(topoCount.textContent, '');
+	assert.equal(panel.statusEl.className, 'cb-pill sm off');
+
+	// Custom brand logo uses <img> instead of C.logo()
+	const customEnv = createEnv({ customLogoSrc: '/luci-static/carbon/custom-logo.png' });
+	const customPanel = new customEnv.C.TopologyPanel();
+	customPanel.render(samplePanelModel(customEnv.C.topologyModel, { extraWan: false, tunnel: false }));
+	const logoWrap = oneByClass(customPanel.el, 'cb-topo-logo');
+	assert.ok(logoWrap.classList.contains('custom'));
+	assert.equal(logoWrap.children[0].tagName, 'IMG');
+	assert.equal(logoWrap.children[0].getAttribute('src'), '/luci-static/carbon/custom-logo.png');
+
+	panel.destroy();
+	customPanel.destroy();
+});
+
+test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motion/visibilitychange, and cleans up idempotently on destroy()', () => {
+	const env = createEnv({ hasResizeObserver: true, reducedMotion: false });
+	const { C, document, state, docListeners, rafQueue, resizeObservers, animations } = env;
+
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	assert.equal(resizeObservers.length, 1);
+	assert.deepEqual(resizeObservers[0].observed, [panel.stage]);
+	assert.equal((docListeners.get('visibilitychange') || new Set()).size, 1);
+
+	const m1 = samplePanelModel(C.topologyModel, {
+		devRates: new Map([
+			['wan', { rx: 2000000, tx: 500000 }],   // tier 2
+			['eth2', { rx: 10000, tx: 2000 }],      // tier 1
+			['phy0-ap0', { rx: 0, tx: 0 }],         // tier 0 (idle)
+			['phy1-ap0', { rx: 100000, tx: 1500000 }], // tier 2
+			['lan1', { rx: 50000, tx: 800000 }]     // tier 2
+		])
+	});
+	panel.render(m1);
+
+	// Assign stage & node geometry so drawWires() can lay out SVG paths & flow dots
+	panel.stage._rect = { left: 0, top: 0, width: 800, height: 320 };
+	panel.nodes.gw._rect = { left: 0, top: 20, width: 180, height: 80 };
+	panel.nodes.extra[0].el._rect = { left: 0, top: 140, width: 180, height: 70 };
+	panel.nodes.router._rect = { left: 300, top: 40, width: 200, height: 90 };
+	panel.nodes.radios[0].el._rect = { left: 580, top: 10, width: 200, height: 60 };
+	panel.nodes.radios[1].el._rect = { left: 580, top: 90, width: 200, height: 80 };
+	panel.nodes.radios[2].el._rect = { left: 580, top: 190, width: 200, height: 60 };
+	panel.nodes.wired._rect = { left: 580, top: 260, width: 200, height: 60 };
+
+	assert.equal(rafQueue.size, 1, 'render schedules wire layout on rAF');
+	env.flushRaf();
+	assert.equal(panel.svg.getAttribute('viewBox'), '0 0 800 320');
+	assert.ok(panel.wireMap.gw.base.getAttribute('d').startsWith('M180.0'));
+	assert.ok(panel.wireMap.gw.base.classList.contains('is-main'));
+	assert.ok(panel.wireMap.gw.base.classList.contains('is-active'));
+	assert.ok(panel.wireMap.gw.fw.classList.contains('is-on'));
+	assert.ok(panel.wireMap.gw.dots.length >= 1, 'active wire spawns WAAPI flow dots');
+	assert.equal(panel.wireMap.gw.tier, 2);
+	assert.equal(panel.wireMap['r:radio0'].dots.length, 0, 'idle wire has no animated dots');
+
+	// Upgrading speed tier adjusts playbackRate in-place without recreating dots
+	const initialDots = panel.wireMap.gw.dots.slice();
+	const mFast = samplePanelModel(C.topologyModel, {
+		devRates: new Map([
+			['wan', { rx: 20000000, tx: 5000000 }], // tier 3
+			['eth2', { rx: 10000, tx: 2000 }],
+			['phy1-ap0', { rx: 100000, tx: 1500000 }],
+			['lan1', { rx: 50000, tx: 800000 }]
+		])
+	});
+	panel.render(mFast);
+	env.flushRaf();
+	assert.equal(panel.wireMap.gw.tier, 3);
+	assert.deepEqual(panel.wireMap.gw.dots, initialDots, 'tier change reuses existing dot elements');
+	assert.equal(panel.wireMap.gw.anims[0].playbackRate, C.topologyWires.playbackRate(3));
+
+	// visibilitychange -> hidden stops all flows; visible restores them
+	state.hidden = true;
+	document.dispatchEvent({ type: 'visibilitychange' });
+	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), false);
+	assert.equal(panel.wireMap.gw.dots.length, 0);
+	assert.ok(animations.every((a) => a.cancelled), 'hiding tab cancels all active WAAPI animations');
+
+	state.hidden = false;
+	document.dispatchEvent({ type: 'visibilitychange' });
+	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), true);
+	assert.ok(panel.wireMap.gw.dots.length >= 1, 'showing tab restores WAAPI flow dots');
+
+	// prefers-reduced-motion suppresses flow animations
+	state.reducedMotion = true;
+	panel.paintWireState();
+	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), false);
+	assert.equal(panel.wireMap.gw.dots.length, 0);
+
+	// Restore motion, start flows, queue a rAF via ResizeObserver, then destroy()
+	state.reducedMotion = false;
+	panel.paintWireState();
+	assert.ok(panel.wireMap.gw.dots.length >= 1);
+	resizeObservers[0].trigger();
+	assert.equal(rafQueue.size, 1, 'ResizeObserver schedules wire redraw');
+
+	panel.destroy();
+	assert.equal(panel.wireRaf, 0);
+	assert.equal(rafQueue.size, 0, 'destroy cancels pending rAF');
+	assert.equal(resizeObservers[0].disconnected, true, 'destroy disconnects ResizeObserver');
+	assert.equal((docListeners.get('visibilitychange') || new Set()).size, 0, 'destroy removes visibilitychange listener');
+	assert.equal(panel.wireMap.gw.dots.length, 0, 'destroy clears flow dots');
+	assert.ok(animations.every((a) => a.cancelled), 'destroy cancels all flow animations');
+
+	// Idempotent second destroy()
+	assert.doesNotThrow(() => panel.destroy());
+
+	// Fallback path when ResizeObserver is unavailable -> window resize listener registered & removed cleanly
+	const fallbackEnv = createEnv({ hasResizeObserver: false, hasAnimate: false });
+	const fallbackPanel = new fallbackEnv.C.TopologyPanel();
+	fallbackEnv.document.body.appendChild(fallbackPanel.el);
+	assert.equal((fallbackEnv.winListeners.get('resize') || new Set()).size, 1);
+	assert.equal((fallbackEnv.docListeners.get('visibilitychange') || new Set()).size, 1);
+	fallbackPanel.render(samplePanelModel(fallbackEnv.C.topologyModel, { extraWan: false, tunnel: false }));
+	fallbackPanel.stage._rect = { left: 0, top: 0, width: 600, height: 240 };
+	fallbackPanel.nodes.gw._rect = { left: 0, top: 20, width: 150, height: 60 };
+	fallbackPanel.nodes.router._rect = { left: 240, top: 20, width: 150, height: 60 };
+	fallbackPanel.nodes.wired._rect = { left: 450, top: 20, width: 150, height: 60 };
+	assert.doesNotThrow(() => fallbackEnv.flushRaf(), 'draws static SVG wires cleanly when WAAPI animate() is unavailable');
+	assert.equal(fallbackPanel.wireMap.gw.dots.length, 0);
+	assert.ok(fallbackPanel.wireMap.gw.base.classList.contains('is-active'));
+	fallbackPanel.destroy();
+	assert.equal((fallbackEnv.winListeners.get('resize') || new Set()).size, 0, 'destroy removes window resize fallback listener');
+	assert.equal((fallbackEnv.docListeners.get('visibilitychange') || new Set()).size, 0);
+	assert.doesNotThrow(() => fallbackPanel.destroy());
+});
+
+test('TopologyPanel guards detached or zero-sized stage on visibilitychange and recovers after background-tab render', () => {
+	const env = createEnv({ hasResizeObserver: true });
+	const { C, document, state, rafQueue, animations } = env;
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	const m = samplePanelModel(C.topologyModel, {
+		extraWan: false,
+		tunnel: false,
+		devRates: new Map([
+			['wan', { rx: 2000000, tx: 500000 }],
+			['phy1-ap0', { rx: 100000, tx: 1500000 }],
+			['lan1', { rx: 50000, tx: 800000 }]
+		])
+	});
+	const setSizedRects = () => {
+		panel.stage._rect = { left: 0, top: 0, width: 800, height: 300 };
+		panel.nodes.gw._rect = { left: 0, top: 20, width: 180, height: 80 };
+		panel.nodes.router._rect = { left: 300, top: 40, width: 200, height: 90 };
+		panel.nodes.radios[0].el._rect = { left: 580, top: 10, width: 200, height: 60 };
+		panel.nodes.radios[1].el._rect = { left: 580, top: 90, width: 200, height: 80 };
+		panel.nodes.radios[2].el._rect = { left: 580, top: 180, width: 200, height: 50 };
+		panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
+	};
+
+	// 1. Render while attached & sized -> animations start
+	panel.render(m);
+	setSizedRects();
+	env.flushRaf();
+	assert.ok(panel.wireMap.gw.dots.length >= 1);
+
+	// 2. Detach stage -> visibilitychange (hidden: false) must NOT spawn new WAAPI animations
+	document.body.removeChild(panel.el);
+	assert.equal(panel.stage.isConnected, false);
+	const beforeDetached = animations.length;
+	state.hidden = false;
+	document.dispatchEvent({ type: 'visibilitychange' });
+	env.flushRaf();
+	assert.equal(animations.length, beforeDetached, 'detached stage never spawns animations on visibilitychange');
+	assert.equal(panel.wireMap.gw.dots.length, 0);
+
+	// 3. Re-attach with zero-sized stage (0x0) -> visibilitychange must NOT spawn animations
+	document.body.appendChild(panel.el);
+	panel.stage._rect = { left: 0, top: 0, width: 0, height: 0 };
+	panel.drawWires();
+	const beforeZero = animations.length;
+	state.hidden = false;
+	document.dispatchEvent({ type: 'visibilitychange' });
+	env.flushRaf();
+	assert.equal(animations.length, beforeZero, 'zero-sized stage never spawns animations on visibilitychange');
+	assert.equal(panel.wireMap.gw.dots.length, 0);
+	panel.destroy();
+
+	// 4. Background-tab initial render (hidden: true, 0x0) followed by tab reveal (hidden: false, sized)
+	const bgEnv = createEnv({ hasResizeObserver: true });
+	bgEnv.state.hidden = true;
+	const bgPanel = new bgEnv.C.TopologyPanel();
+	bgEnv.document.body.appendChild(bgPanel.el);
+	bgPanel.render(samplePanelModel(bgEnv.C.topologyModel, {
+		extraWan: false,
+		tunnel: false,
+		devRates: new Map([['wan', { rx: 2000000, tx: 500000 }]])
+	}));
+	bgPanel.stage._rect = { left: 0, top: 0, width: 0, height: 0 };
+	bgEnv.flushRaf();
+	assert.equal(bgEnv.animations.length, 0, 'background-tab 0x0 render spawns no animations');
+
+	// Tab becomes visible and browser lays out non-zero geometry
+	bgEnv.state.hidden = false;
+	bgPanel.stage._rect = { left: 0, top: 0, width: 800, height: 300 };
+	bgPanel.nodes.gw._rect = { left: 0, top: 20, width: 180, height: 80 };
+	bgPanel.nodes.router._rect = { left: 300, top: 40, width: 200, height: 90 };
+	bgPanel.nodes.radios[0].el._rect = { left: 580, top: 10, width: 200, height: 60 };
+	bgPanel.nodes.radios[1].el._rect = { left: 580, top: 90, width: 200, height: 80 };
+	bgPanel.nodes.radios[2].el._rect = { left: 580, top: 180, width: 200, height: 50 };
+	bgPanel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
+	bgEnv.document.dispatchEvent({ type: 'visibilitychange' });
+	assert.equal(bgEnv.rafQueue.size, 1, 'visibilitychange schedules wire layout after background-tab render');
+	bgEnv.flushRaf();
+	assert.ok(bgPanel.wireMap.gw.dots.length >= 1, 'revealed tab lays out wires and starts flow dots cleanly');
+	assert.equal(bgPanel.svg.getAttribute('viewBox'), '0 0 800 300');
+	bgPanel.destroy();
+});
+
+test('TopologyPanel is a strict no-op after destroy() and cleans up matchMedia change listener', () => {
+	const env = createEnv({ hasResizeObserver: true });
+	const { C, document, rmListeners, rafQueue, animations } = env;
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	assert.equal((rmListeners.get('change') || new Set()).size, 1, 'subscribes to prefers-reduced-motion change');
+
+	const m = samplePanelModel(C.topologyModel, {
+		extraWan: false,
+		tunnel: false,
+		devRates: new Map([['wan', { rx: 2000000, tx: 500000 }]])
+	});
+	panel.render(m);
+	panel.stage._rect = { left: 0, top: 0, width: 800, height: 300 };
+	panel.nodes.gw._rect = { left: 0, top: 20, width: 180, height: 80 };
+	panel.nodes.router._rect = { left: 300, top: 40, width: 200, height: 90 };
+	panel.nodes.radios[0].el._rect = { left: 580, top: 10, width: 200, height: 60 };
+	panel.nodes.radios[1].el._rect = { left: 580, top: 90, width: 200, height: 80 };
+	panel.nodes.radios[2].el._rect = { left: 580, top: 180, width: 200, height: 50 };
+	panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
+	env.flushRaf();
+	assert.ok(panel.wireMap.gw.dots.length >= 1);
+
+	// Live prefers-reduced-motion change event stops & restores flows immediately
+	env.setReducedMotion(true);
+	assert.equal(panel.wireMap.gw.dots.length, 0, 'matchMedia change stops flows immediately');
+	env.setReducedMotion(false);
+	assert.ok(panel.wireMap.gw.dots.length >= 1, 'matchMedia change restores flows immediately');
+
+	panel.destroy();
+	assert.equal((rmListeners.get('change') || new Set()).size, 0, 'destroy removes matchMedia change listener');
+	assert.equal(panel.wireRaf, 0);
+	assert.equal(rafQueue.size, 0);
+
+	const animCount = animations.length;
+	const prevCountText = panel.countEl.textContent;
+	const nextModel = samplePanelModel(C.topologyModel, { extraWan: false, tunnel: false, uptime: 9999 });
+	nextModel.totalDevices = 99;
+
+	assert.doesNotThrow(() => {
+		panel.render(nextModel);
+		panel.scheduleWires();
+		panel.drawWires();
+		panel.paintWireState();
+	});
+	assert.equal(rafQueue.size, 0, 'post-destroy calls never schedule rAF');
+	assert.equal(panel.wireRaf, 0);
+	assert.equal(animations.length, animCount, 'post-destroy calls never start WAAPI animations');
+	assert.equal(panel.countEl.textContent, prevCountText, 'post-destroy render does not mutate DOM');
+});
+
+test('TopologyPanel validates custom brand logo src and syncs logo in-place without rebuilding skeleton', () => {
+	const env = createEnv({ customLogoSrc: '' });
+	const { C, document } = env;
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	const m = samplePanelModel(C.topologyModel, { extraWan: false, tunnel: false });
+	panel.render(m);
+
+	const snapRouter = panel.nodes.router;
+	const snapLogo = panel.nodes.routerIco;
+
+	// Empty src falls back to C.logo()
+	assert.equal(snapLogo.classList.contains('custom'), false);
+	assert.equal(snapLogo.children.length, 0);
+	assert.ok(snapLogo.innerHTML.includes('<svg'), 'empty custom logo src falls back to C.logo()');
+
+	// Unsafe schemes fall back to C.logo() without rebuilding skeleton
+	for (const badSrc of [
+		'   ',
+		'javascript:alert(1)',
+		'JaVaScRiPt:alert(1)',
+		'java\tscript:alert(1)',
+		'vbscript:msgbox(1)',
+		'data:text/html,<script>alert(1)</script>',
+		'data:application/javascript,alert(1)'
+	]) {
+		env.setCustomLogo(badSrc);
+		panel.render(m);
+		assert.strictEqual(panel.nodes.router, snapRouter, 'logo sync does not rebuild skeleton');
+		assert.equal(snapLogo.classList.contains('custom'), false, `rejects unsafe custom logo: ${badSrc}`);
+		assert.equal(snapLogo.children.length, 0);
+		assert.ok(snapLogo.innerHTML.includes('<svg'));
+	}
+
+	// Safe custom URLs & safe data:image/* URIs switch in-place without skeleton rebuild
+	for (const goodSrc of [
+		'/luci-static/carbon/custom-logo.png',
+		'/luci-static/carbon/custom-logo-2.webp?v=2',
+		'data:image/png;base64,iVBORw0KGgo=',
+		'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"/>'
+	]) {
+		env.setCustomLogo(goodSrc);
+		panel.render(m);
+		assert.strictEqual(panel.nodes.router, snapRouter, 'updating custom logo preserves skeleton');
+		assert.equal(snapLogo.classList.contains('custom'), true, `accepts safe custom logo: ${goodSrc}`);
+		assert.equal(snapLogo.children.length, 1);
+		assert.equal(snapLogo.children[0].tagName, 'IMG');
+		assert.equal(snapLogo.children[0].getAttribute('src'), goodSrc);
+	}
+
+	// Removing custom logo reverts cleanly in-place to C.logo()
+	env.setCustomLogo(null);
+	panel.render(m);
+	assert.strictEqual(panel.nodes.router, snapRouter);
+	assert.equal(snapLogo.classList.contains('custom'), false);
+	assert.equal(snapLogo.children.length, 0);
+	assert.ok(snapLogo.innerHTML.includes('<svg'));
+	panel.destroy();
+});
+
+test('TopologyPanel treats XSS-like strings in hostname, ssid, iface and port as literal textContent', () => {
+	const env = createEnv();
+	const { C, document } = env;
+	const xss = '<img src=x onerror=alert(1)>';
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	const m = samplePanelModel(C.topologyModel, {
+		hostname: xss,
+		extraWan: false,
+		tunnel: false,
+		devs: {
+			wan: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+			'br-lan': { type: 'bridge', up: true, 'bridge-members': [xss, 'phy0-ap0'] },
+			[xss]: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' }
+		},
+		ifs: [
+			{ interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], route: [] },
+			{ interface: xss, up: true, proto: 'dhcp', device: 'wan', l3_device: 'wan', 'ipv4-address': [{ address: '203.0.113.1', mask: 24 }], route: [{ target: '0.0.0.0', mask: 0 }] },
+			{ interface: 'wan2-' + xss, up: true, proto: 'dhcp', device: 'eth2', l3_device: 'eth2', metric: 20, 'ipv4-address': [{ address: '198.51.100.2', mask: 24 }], route: [{ target: '0.0.0.0', mask: 0 }] }
+		],
+		wireless: {
+			radio0: {
+				up: true,
+				config: { band: '2g', channel: '6', htmode: 'HT40' },
+				interfaces: [{ ifname: 'phy0-ap0', config: { mode: 'ap', ssid: xss, encryption: 'psk2' } }]
+			}
+		},
+		stations: [{ ifname: 'phy0-ap0', mac: 'aa:bb:cc:00:00:01' }],
+		devices: [
+			{ macaddr: 'aa:bb:cc:00:00:11', hostname: 'Box', ipaddr: '192.168.1.20', wifi: null, gateway: false, port: xss }
+		],
+		fdb: [{ mac: 'aa:bb:cc:00:00:11', port: xss, bridge: 'br-lan', seen: 1 }]
+	});
+
+	panel.render(m);
+	assert.equal(panel.nodes.rtTitle.textContent, xss);
+	assert.equal(panel.nodes.gwKicker.textContent, xss.toUpperCase());
+	assert.equal(panel.nodes.extra[0].kicker.textContent, ('wan2-' + xss).toUpperCase());
+	assert.equal(panel.nodes.radios[0].ssids[0].name.textContent, xss);
+	assert.equal(panel.nodes.wiredPorts[0].name.textContent, xss);
+	assert.equal(findAll(panel.el, (el) => el.tagName === 'IMG').length, 0, 'no <img> element injected by XSS payloads');
+	assert.equal(panel.nodes.rtTitle.innerHTML, '');
+	assert.equal(panel.nodes.radios[0].ssids[0].name.innerHTML, '');
+	assert.equal(panel.nodes.wiredPorts[0].name.innerHTML, '');
+	panel.destroy();
+});
+
+test('TopologyPanel emits compositor-only WAAPI keyframes and recreates dots when ResizeObserver geometry changes', () => {
+	const env = createEnv({ hasResizeObserver: true });
+	const { C, document, resizeObservers, animations } = env;
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	const m = samplePanelModel(C.topologyModel, {
+		extraWan: false,
+		tunnel: false,
+		devRates: new Map([
+			['wan', { rx: 3000000, tx: 1000000 }],
+			['phy1-ap0', { rx: 100000, tx: 1500000 }],
+			['lan1', { rx: 50000, tx: 800000 }]
+		])
+	});
+	panel.render(m);
+
+	panel.stage._rect = { left: 0, top: 0, width: 800, height: 300 };
+	panel.nodes.gw._rect = { left: 0, top: 20, width: 180, height: 80 };
+	panel.nodes.router._rect = { left: 300, top: 40, width: 200, height: 90 };
+	panel.nodes.radios[0].el._rect = { left: 580, top: 10, width: 200, height: 60 };
+	panel.nodes.radios[1].el._rect = { left: 580, top: 90, width: 200, height: 80 };
+	panel.nodes.radios[2].el._rect = { left: 580, top: 180, width: 200, height: 50 };
+	panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
+	env.flushRaf();
+
+	assert.ok(animations.length > 0, 'WAAPI animations created for active wires');
+	animations.forEach((a) => {
+		assert.ok(Array.isArray(a.keyframes) && a.keyframes.length >= 2);
+		a.keyframes.forEach((frame) => {
+			assert.deepEqual(Object.keys(frame), ['transform'], 'WAAPI keyframes must contain ONLY compositor transform property');
+		});
+	});
+
+	const oldPath = panel.wireMap.gw.d;
+	const oldAnims = panel.wireMap.gw.anims.slice();
+	const oldDots = panel.wireMap.gw.dots.slice();
+	assert.ok(oldAnims.length >= 1);
+
+	// Change layout geometry and trigger ResizeObserver
+	panel.stage._rect = { left: 0, top: 0, width: 1000, height: 340 };
+	panel.nodes.router._rect = { left: 420, top: 80, width: 200, height: 90 };
+	panel.nodes.radios[1].el._rect = { left: 740, top: 110, width: 220, height: 80 };
+	panel.nodes.wired._rect = { left: 740, top: 250, width: 220, height: 60 };
+	resizeObservers[0].trigger();
+	env.flushRaf();
+
+	assert.equal(panel.svg.getAttribute('viewBox'), '0 0 1000 340');
+	assert.notEqual(panel.wireMap.gw.d, oldPath, 'geometry change updates SVG wire path d');
+	assert.ok(oldAnims.every((a) => a.cancelled), 'old WAAPI animations cancelled on geometry change');
+	assert.ok(oldDots.every((d) => d.parentNode === null), 'old flow dot nodes detached on geometry change');
+	assert.equal(panel.wireMap.gw.dotsFor, panel.wireMap.gw.d, 'new dots bound to updated path d');
+	assert.ok(panel.wireMap.gw.anims.length >= 1 && panel.wireMap.gw.anims.every((a) => !a.cancelled));
+	panel.wireMap.gw.anims.forEach((a) => {
+		a.keyframes.forEach((frame) => {
+			assert.deepEqual(Object.keys(frame), ['transform']);
+		});
+	});
+	panel.destroy();
+});
+
+test('TopologyPanel recovers from render(null), handles empty uplinks, clears tunnel title, sets warn a11y, and structKey tracks overflowPorts/activePorts/networks', () => {
+	const env = createEnv({ hasResizeObserver: true });
+	const { C, document, rafQueue } = env;
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	// 1. render(model) with pending rAF -> render(null) cancels pending rAF -> render(model) recovers cleanly
+	const mWithTunnel = samplePanelModel(C.topologyModel);
+	panel.render(mWithTunnel);
+	assert.equal(rafQueue.size, 1);
+	assert.ok(panel.nodes.tunnelBadge.title.length > 0, 'tunnel badge has tooltip when tunnel is active');
+
+	// Verify open-network warn icon accessibility attributes
+	const openWarn = panel.nodes.radios[0].ssids[0].warn;
+	assert.equal(openWarn.getAttribute('role'), 'img');
+	assert.equal(openWarn.getAttribute('aria-label'), 'Open network');
+	assert.equal(openWarn.title, 'Open network');
+
+	// Clearing tunnel in-place clears tunnelBadge.title
+	const mNoTunnel = samplePanelModel(C.topologyModel, { tunnel: false });
+	panel.render(mNoTunnel);
+	assert.equal(panel.nodes.tunnelBadge.classList.contains('hidden'), true);
+	assert.equal(panel.nodes.tunnelBadge.title, '', 'tunnelBadge.title cleared when tunnel disappears');
+
+	panel.render(null);
+	assert.equal(rafQueue.size, 0, 'render(null) cancels pending rAF');
+	assert.equal(panel.wireRaf, 0);
+	assert.equal(panel.nodes, null);
+
+	// Recover with valid model
+	panel.render(mWithTunnel);
+	assert.ok(panel.nodes && panel.nodes.gw, 'render(model) after render(null) rebuilds skeleton cleanly');
+	assert.equal(panel.countEl.textContent, '5');
+	assert.equal(rafQueue.size, 1);
+
+	// 2. Empty uplinks: [] -> "No default route"
+	const emptyModel = C.topologyModel.build({ board: { hostname: 'Isolated' }, info: { uptime: 60 }, ifs: [], devs: {} });
+	panel.render(emptyModel);
+	assert.equal(panel.nodes.gwTitle.textContent, 'No default route');
+	assert.equal(panel.nodes.gw.classList.contains('is-off'), true);
+	assert.equal(panel.nodes.linkMeta.textContent, '—');
+	assert.equal(panel.nodes.tunnelBadge.title, '');
+
+	// 3. structKey sensitivity to overflowPorts, activePorts, and networks
+	const basePorts = plain(mNoTunnel);
+	const withOverflow1 = plain(mNoTunnel);
+	withOverflow1.wired.overflowPorts = 1;
+	const withOverflow2 = plain(mNoTunnel);
+	withOverflow2.wired.overflowPorts = 2;
+	assert.notEqual(C.TopologyPanel.structKey(basePorts), C.TopologyPanel.structKey(withOverflow1), 'overflowPorts 0 -> 1 changes structKey');
+	assert.notEqual(C.TopologyPanel.structKey(withOverflow1), C.TopologyPanel.structKey(withOverflow2), 'overflowPorts 1 -> 2 changes structKey');
+
+	const agg1 = plain(samplePanelModel(C.topologyModel, { wireless: null, crowded: true, extraWan: false, tunnel: false }));
+	const agg2 = plain(agg1);
+	agg2.wired.activePorts = agg2.wired.activePorts.slice(0, 1);
+	assert.notEqual(C.TopologyPanel.structKey(agg1), C.TopologyPanel.structKey(agg2), 'activePorts change in aggregate mode changes structKey');
+
+	const net2 = plain(agg1);
+	net2.networks = net2.networks.concat([{ name: 'guest', proto: 'static', dev: 'br-guest', ip: '192.168.2.1/24', rate: null }]);
+	assert.notEqual(C.TopologyPanel.structKey(agg1), C.TopologyPanel.structKey(net2), 'networks change changes structKey');
+
+	panel.destroy();
 });
