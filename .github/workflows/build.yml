@@ -46,6 +46,7 @@ jobs:
       - name: Lint
         run: |
           node --check htdocs/luci-static/carbon/carbon.js
+          node --check htdocs/luci-static/carbon/topology.js
           node --check htdocs/luci-static/carbon/brands.js
           for f in htdocs/luci-static/carbon/i18n/*.js; do node --check "$f"; done
           python3 -I scripts/build-css.py --check
