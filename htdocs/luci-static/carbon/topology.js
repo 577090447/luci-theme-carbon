@@ -761,4 +761,131 @@
 		updateRates,
 		build
 	};
+
+	/* ------------------------------------------------------------------
+	 * Pure SVG wire geometry & compositor-only WAAPI flow dot helpers
+	 * ------------------------------------------------------------------ */
+	const WIRE_STEPS = 32;
+	const WIRE_MAX_SAMPLES = 512;
+	const WIRE_LANE = 10;
+	const DOT_GAP = 20;
+	const DOT_MAX = 16;
+	const DOT_STRIDE = 36;
+	const PERIOD = { 1: 1800, 2: 1100, 3: 640 };
+	const f1 = (v) => v.toFixed(1);
+
+	function pushQuad(pts, x0, y0, cx, cy, x2, y2) {
+		for (let i = 0; i <= 8; i++) {
+			const s = i / 8, v = 1 - s;
+			pts.push([
+				v * v * x0 + 2 * v * s * cx + s * s * x2,
+				v * v * y0 + 2 * v * s * cy + s * s * y2
+			]);
+		}
+	}
+
+	function speedTier(bytesPerSec) {
+		if (!finite(bytesPerSec) || bytesPerSec <= 6144) return 0;
+		if (bytesPerSec > 12.5e6) return 3;
+		if (bytesPerSec > 625e3) return 2;
+		return 1;
+	}
+
+	function curve(a, b) {
+		const pts = [];
+		if (b.l >= a.r - 2) {
+			const x1 = a.r, y1 = a.cy, x2 = b.l, y2 = b.cy, mx = (x1 + x2) / 2;
+			for (let i = 0; i <= WIRE_STEPS; i++) {
+				const k = i / WIRE_STEPS, u = 1 - k;
+				pts.push([
+					u * u * u * x1 + 3 * u * k * mx + k * k * k * x2,
+					(u * u * u + 3 * u * u * k) * y1 + (3 * u * k * k + k * k * k) * y2
+				]);
+			}
+			return { d: 'M' + f1(x1) + ' ' + f1(y1) + 'C' + f1(mx) + ' ' + f1(y1) + ' ' + f1(mx) + ' ' + f1(y2) + ' ' + f1(x2) + ' ' + f1(y2), pts };
+		}
+		const x1 = a.l + 18, y1 = a.b, x2 = b.l, y2 = b.cy;
+		if (x2 <= x1 + 2)
+			return { d: 'M' + f1(x1) + ' ' + f1(y1) + 'V' + f1(b.t), pts: [[x1, y1], [x1, b.t]] };
+		const rad = Math.min(8, Math.max(0, y2 - y1), Math.max(0, x2 - x1));
+		if (!(rad > 0))
+			return { d: 'M' + f1(x1) + ' ' + f1(y1) + 'V' + f1(y2) + 'H' + f1(x2), pts: [[x1, y1], [x1, y2], [x2, y2]] };
+		pts.push([x1, y1]);
+		pushQuad(pts, x1, y2 - rad, x1, y2, x1 + rad, y2);
+		pts.push([x2, y2]);
+		return { d: 'M' + f1(x1) + ' ' + f1(y1) + 'V' + f1(y2 - rad) + 'Q' + f1(x1) + ' ' + f1(y2) + ' ' + f1(x1 + rad) + ' ' + f1(y2) + 'H' + f1(x2), pts };
+	}
+
+	function extraLine(a, b, k) {
+		const pts = [];
+		if (b.l >= a.r - 2 && a.cy > b.b) {
+			const x1 = a.r, y1 = a.cy, y2 = b.b;
+			const x2 = Math.min(b.l + 20 + 14 * (k || 0), (b.l + b.r) / 2);
+			const rad = Math.min(8, y1 - y2, x2 - x1);
+			if (rad > 0) {
+				pts.push([x1, y1]);
+				pushQuad(pts, x2 - rad, y1, x2, y1, x2, y1 - rad);
+				pts.push([x2, y2]);
+				return { d: 'M' + f1(x1) + ' ' + f1(y1) + 'H' + f1(x2 - rad) + 'Q' + f1(x2) + ' ' + f1(y1) + ' ' + f1(x2) + ' ' + f1(y1 - rad) + 'V' + f1(y2), pts };
+			}
+		}
+		if (b.l < a.r - 2 && a.b <= b.t) {
+			const x1 = a.l, y1 = a.cy, x2 = b.l + 18 + WIRE_LANE, y2 = b.t;
+			const rad = Math.min(8, x1 - x2, y2 - y1);
+			if (rad > 0) {
+				pts.push([x1, y1]);
+				pushQuad(pts, x2 + rad, y1, x2, y1, x2, y1 + rad);
+				pts.push([x2, y2]);
+				return { d: 'M' + f1(x1) + ' ' + f1(y1) + 'H' + f1(x2 + rad) + 'Q' + f1(x2) + ' ' + f1(y1) + ' ' + f1(x2) + ' ' + f1(y1 + rad) + 'V' + f1(y2), pts };
+			}
+		}
+		return curve(a, b);
+	}
+
+	function resample(pts, step) {
+		if (!Array.isArray(pts) || pts.length < 2) return { pts: [], len: 0 };
+		const cum = [0];
+		for (let i = 1; i < pts.length; i++)
+			cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+		const len = cum[cum.length - 1];
+		if (!finite(len) || !(len > 0)) return { pts: [], len: 0 };
+		const st = finite(step) && step > 0 ? step : 8;
+		const n = Math.min(WIRE_MAX_SAMPLES, Math.max(1, Math.ceil(len / st)));
+		const out = [];
+		let j = 1, prev = null;
+		for (let i = 0; i <= n; i++) {
+			const s = i === n ? len : len * (i / n);
+			while (j < pts.length - 1 && cum[j] < s) j++;
+			let k = j;
+			while (k < pts.length - 1 && cum[k] === cum[k - 1]) k++;
+			while (k > 1 && cum[k] === cum[k - 1]) k--;
+			const seg = cum[j] - cum[j - 1];
+			const frac = seg > 0 ? (s - cum[j - 1]) / seg : 0;
+			const dx = pts[k][0] - pts[k - 1][0], dy = pts[k][1] - pts[k - 1][1];
+			let deg = Math.atan2(dy, dx) * 180 / Math.PI;
+			if (prev != null) {
+				while (deg - prev > 180) deg -= 360;
+				while (deg - prev < -180) deg += 360;
+			}
+			prev = deg;
+			out.push([
+				pts[j - 1][0] + (pts[j][0] - pts[j - 1][0]) * frac,
+				pts[j - 1][1] + (pts[j][1] - pts[j - 1][1]) * frac,
+				deg
+			]);
+		}
+		return { pts: out, len };
+	}
+
+	function keyframes(samples) {
+		return arr(samples).map((p) => ({
+			transform: 'translate(' + p[0].toFixed(2) + 'px, ' + p[1].toFixed(2) + 'px) rotate(' + p[2].toFixed(1) + 'deg)'
+		}));
+	}
+
+	const dotCount = (len) => (finite(len) && len > 0 ? Math.min(DOT_MAX, Math.max(1, Math.round(len / DOT_GAP))) : 1);
+	const tripMs = (len) => (finite(len) && len > 0 ? (len / DOT_STRIDE) * PERIOD[1] : PERIOD[1]);
+	const playbackRate = (tier) => PERIOD[1] / (getOwn(PERIOD, tier) || PERIOD[1]);
+
+	C.topologyWires = { speedTier, curve, extraLine, resample, keyframes, dotCount, tripMs, playbackRate };
 })(window, document);

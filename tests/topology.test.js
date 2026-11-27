@@ -731,3 +731,198 @@ test('topologyModel excludes roamed Wi-Fi clients with stale wired FDB entries a
 	assert.equal(nonMapRes.rates.size, 0);
 	assert.equal(nonMapRes.next.get('wan').rx, 100);
 });
+
+test('topologyWires generates horizontal S-curves, mobile rounded elbows, non-crossing multi-WAN lanes and resampled keyframes', () => {
+	const C = loadAll();
+	const W = C.topologyWires;
+
+	assert.equal(W.speedTier(0), 0);
+	assert.equal(W.speedTier(5000), 0);
+	assert.equal(W.speedTier(10000), 1);
+	assert.equal(W.speedTier(1000000), 2);
+	assert.equal(W.speedTier(20000000), 3);
+
+	// Horizontal S-curve
+	const a = { l: 0, r: 180, t: 20, b: 100, cy: 60 };
+	const b = { l: 280, r: 460, t: 80, b: 160, cy: 120 };
+	const horiz = W.curve(a, b);
+	assert.match(horiz.d, /^M180\.0 60\.0C230\.0 60\.0 230\.0 120\.0 280\.0 120\.0$/);
+	assert.equal(horiz.pts.length, 33);
+	assert.deepEqual(plain(horiz.pts[0]), [180, 60]);
+	assert.deepEqual(plain(horiz.pts[16]), [230, 90]);
+	assert.deepEqual(plain(horiz.pts[32]), [280, 120]);
+
+	// Vertical stacked elbow (phone layout)
+	const top = { l: 0, r: 320, t: 0, b: 80, cy: 40 };
+	const child = { l: 24, r: 320, t: 100, b: 160, cy: 130 };
+	const elbow = W.curve(top, child);
+	assert.match(elbow.d, /^M18\.0 80\.0V.*Q18\.0 130\.0 .*H24\.0$/);
+	assert.deepEqual(plain(elbow.pts[0]), [18, 80]);
+	assert.deepEqual(plain(elbow.pts[5]), [19.5, 128.5], 'quadratic corner midpoint matches B(0.5)');
+	assert.deepEqual(plain(elbow.pts[elbow.pts.length - 1]), [24, 130]);
+
+	// Multi-WAN extra line bends under router without crossing main rate capsule
+	const wan2 = { l: 0, r: 180, t: 130, b: 200, cy: 165 };
+	const router = { l: 320, r: 520, t: 20, b: 110, cy: 65 };
+	const line0 = W.extraLine(wan2, router, 0);
+	const line1 = W.extraLine(wan2, router, 1);
+	const line50 = W.extraLine(wan2, router, 50);
+	assert.match(line0.d, /^M180\.0 165\.0H.*V110\.0$/);
+	assert.notEqual(line0.d, line1.d, 'subsequent WAN lines offset horizontally to avoid overlap');
+	assert.equal(line50.d, 'M180.0 165.0H412.0Q420.0 165.0 420.0 157.0V110.0', 'large k clamps x2 at router midpoint');
+	assert.deepEqual(plain(line50.pts[line50.pts.length - 1]), [420, 110]);
+
+	// Resampling & WAAPI keyframes
+	const rs = W.resample(horiz.pts, 8);
+	assert.ok(rs.len > 100);
+	assert.ok(rs.pts.length >= 10);
+	assert.ok(Math.hypot(rs.pts[0][0] - 180, rs.pts[0][1] - 60) < 1e-6, 'resample preserves start point');
+	const rsLast = rs.pts[rs.pts.length - 1];
+	assert.ok(Math.hypot(rsLast[0] - 280, rsLast[1] - 120) < 1e-6, 'resample preserves end point');
+	const expectedSpacing = rs.len / (rs.pts.length - 1);
+	for (let i = 1; i < rs.pts.length; i++) {
+		const dist = Math.hypot(rs.pts[i][0] - rs.pts[i - 1][0], rs.pts[i][1] - rs.pts[i - 1][1]);
+		assert.ok(Math.abs(dist - expectedSpacing) < 0.25, `uniform arc-length spacing (got ${dist}, expected ~${expectedSpacing})`);
+	}
+	const kf = W.keyframes(rs.pts);
+	assert.equal(kf.length, rs.pts.length);
+	const kfRe = /^translate\(-?\d+\.\d{2}px, -?\d+\.\d{2}px\) rotate\(-?\d+\.\ddeg\)$/;
+	kf.forEach((frame) => assert.match(frame.transform, kfRe));
+	assert.ok(W.dotCount(2000) <= 16, 'dot count is capped for ultra-wide screens');
+	assert.ok(W.playbackRate(3) > W.playbackRate(2) && W.playbackRate(2) > W.playbackRate(1));
+});
+
+test('topologyWires handles vertical straight connectors, stacked extraLine, degenerate resample, angle unwrapping, tripMs and invalid bounds', () => {
+	const C = loadAll();
+	const W = C.topologyWires;
+
+	// speedTier boundaries & invalid inputs
+	assert.equal(W.speedTier(-500), 0);
+	assert.equal(W.speedTier(NaN), 0);
+	assert.equal(W.speedTier(Infinity), 0);
+	assert.equal(W.speedTier(null), 0);
+	assert.equal(W.speedTier(undefined), 0);
+	assert.equal(W.speedTier(6144), 0);
+	assert.equal(W.speedTier(6145), 1);
+	assert.equal(W.speedTier(625000), 1);
+	assert.equal(W.speedTier(625001), 2);
+	assert.equal(W.speedTier(12.5e6), 2);
+	assert.equal(W.speedTier(12.5e6 + 1), 3);
+
+	// Vertical straight connector (when child.l <= parent.l + 20)
+	const parent = { l: 0, r: 320, t: 0, b: 80, cy: 40 };
+	const directBelow = { l: 0, r: 320, t: 100, b: 180, cy: 140 };
+	const straight = W.curve(parent, directBelow);
+	assert.equal(straight.d, 'M18.0 80.0V100.0');
+	assert.deepEqual(plain(straight.pts), [[18, 80], [18, 100]]);
+
+	const nearBoundary = { l: 20, r: 320, t: 100, b: 180, cy: 140 };
+	assert.equal(W.curve(parent, nearBoundary).d, 'M18.0 80.0V100.0', 'x2 === x1 + 2 stays vertical straight');
+
+	// Zero-radius elbow fallback emits crisp V/H without zero-radius Q or duplicate corner points
+	const zeroRadChild = { l: 40, r: 320, t: 50, b: 110, cy: 80 };
+	const zeroRad = W.curve(parent, zeroRadChild);
+	assert.equal(zeroRad.d, 'M18.0 80.0V80.0H40.0');
+	assert.deepEqual(plain(zeroRad.pts), [[18, 80], [18, 80], [40, 80]]);
+
+	// Stacked extraLine (secondary WAN indented above router in mobile layout)
+	const stackedWan = { l: 48, r: 320, t: 60, b: 110, cy: 85 };
+	const stackedRouter = { l: 0, r: 320, t: 130, b: 210, cy: 170 };
+	const stacked = W.extraLine(stackedWan, stackedRouter, 0);
+	assert.equal(stacked.d, 'M48.0 85.0H36.0Q28.0 85.0 28.0 93.0V130.0');
+	assert.equal(stacked.pts.length, 11);
+
+	// extraLine falls back to curve() when geometry cannot form a rounded elbow (rad <= 0 or non-offset alignment)
+	const narrowStackedWan = { l: 24, r: 320, t: 60, b: 110, cy: 85 };
+	assert.equal(W.extraLine(narrowStackedWan, stackedRouter, 0).d, W.curve(narrowStackedWan, stackedRouter).d);
+	const alignedWan = { l: 0, r: 180, t: 20, b: 100, cy: 60 };
+	const alignedRouter = { l: 320, r: 520, t: 20, b: 110, cy: 65 };
+	assert.equal(W.extraLine(alignedWan, alignedRouter, 0).d, W.curve(alignedWan, alignedRouter).d);
+
+	// Degenerate / empty / invalid resample inputs
+	for (const bad of [null, undefined, 'pts', [], [[10, 20]], [[5, 5], [5, 5], [5, 5]], [[0, 0], [Infinity, 0]], [[0, 0], [NaN, 10]]]) {
+		assert.deepEqual(plain(W.resample(bad, 8)), { pts: [], len: 0 });
+	}
+	assert.deepEqual(plain(W.keyframes(null)), []);
+	assert.deepEqual(plain(W.keyframes([])), []);
+
+	// Invalid step falls back to default step (8)
+	const fallbackStep = W.resample([[0, 0], [80, 0]], 0);
+	assert.equal(fallbackStep.len, 80);
+	assert.equal(fallbackStep.pts.length, 11);
+	assert.equal(W.resample([[0, 0], [80, 0]], -4).pts.length, 11);
+	assert.equal(W.resample([[0, 0], [80, 0]], NaN).pts.length, 11);
+
+	// Leading and trailing duplicate points preserve true tangent angle (never collapse to 0°)
+	const leadDup = W.resample([[0, 0], [0, 0], [0, 40]], 10);
+	assert.equal(leadDup.len, 40);
+	assert.ok(Math.abs(leadDup.pts[0][2] - 90) < 0.01, 'leading duplicate inherits forward segment tangent');
+
+	const trailDup = W.resample([[0, 0], [0, 40], [0, 40]], 10);
+	assert.equal(trailDup.len, 40);
+	assert.ok(Math.abs(trailDup.pts[trailDup.pts.length - 1][2] - 90) < 0.01, 'trailing duplicate preserves previous segment tangent');
+
+	// Tight vertical extraLine whose Q curve ends exactly on y2 produces trailing duplicate; final tangent points upward (~ -90°)
+	const tightWan = { l: 0, r: 180, t: 108, b: 120, cy: 114 };
+	const tightRouter = { l: 320, r: 520, t: 20, b: 110, cy: 65 };
+	const tightRs = W.resample(W.extraLine(tightWan, tightRouter, 0).pts, 4);
+	assert.ok(tightRs.pts[tightRs.pts.length - 1][2] < -60, 'tight upward corner endpoint tangent stays upward, not 0°');
+
+	// Angle unwrapping across ±180° branch cut (both +170° -> -170° and -170° -> +170°)
+	const crossPosToNeg = W.resample([[100, 100], [0, 117.6327], [-100, 100]], 20);
+	for (let i = 1; i < crossPosToNeg.pts.length; i++) {
+		const diff = Math.abs(crossPosToNeg.pts[i][2] - crossPosToNeg.pts[i - 1][2]);
+		assert.ok(diff <= 45, `angle step across +180° stays continuous (got ${diff})`);
+	}
+	assert.ok(crossPosToNeg.pts[crossPosToNeg.pts.length - 1][2] > 180, 'unwraps +170° -> -170° to > 180°');
+
+	const crossNegToPos = W.resample([[100, 100], [0, 82.3673], [-100, 100]], 20);
+	for (let i = 1; i < crossNegToPos.pts.length; i++) {
+		const diff = Math.abs(crossNegToPos.pts[i][2] - crossNegToPos.pts[i - 1][2]);
+		assert.ok(diff <= 45, `angle step across -180° stays continuous (got ${diff})`);
+	}
+	assert.ok(crossNegToPos.pts[crossNegToPos.pts.length - 1][2] < -180, 'unwraps -170° -> +170° to < -180°');
+
+	// tripMs, dotCount and playbackRate edge cases
+	assert.equal(W.tripMs(36), 1800);
+	assert.equal(W.tripMs(72), 3600);
+	for (const badLen of [0, -10, NaN, Infinity, -Infinity, null, undefined]) {
+		assert.equal(W.tripMs(badLen), 1800, `tripMs(${String(badLen)}) falls back to base period`);
+		assert.equal(W.dotCount(badLen), 1, `dotCount(${String(badLen)}) falls back to 1`);
+	}
+	assert.equal(W.dotCount(5), 1);
+	assert.equal(W.dotCount(100), 5);
+	assert.equal(W.dotCount(2000), 16);
+
+	assert.equal(W.playbackRate(1), 1);
+	assert.equal(W.playbackRate(0), 1);
+	assert.equal(W.playbackRate(99), 1);
+	assert.equal(W.playbackRate('toString'), 1);
+	assert.equal(W.playbackRate(null), 1);
+});
+
+test('topologyWires.resample caps sample count for tiny steps and avoids intermediate length overflow', () => {
+	const C = loadAll();
+	const W = C.topologyWires;
+
+	const horiz = W.curve(
+		{ l: 0, r: 180, t: 20, b: 100, cy: 60 },
+		{ l: 280, r: 460, t: 80, b: 160, cy: 120 }
+	);
+
+	// Guard against hanging before cap is implemented: 0.05 fails immediately if uncapped
+	const rsDense = W.resample(horiz.pts, 0.05);
+	assert.ok(rsDense.pts.length <= 513, `dense resample capped at <= 513 samples (got ${rsDense.pts.length})`);
+
+	// Extreme tiny step caps cleanly at <= 513 samples without hanging
+	const rsExtreme = W.resample(horiz.pts, 1e-9);
+	assert.ok(rsExtreme.pts.length <= 513, `extreme tiny step capped at <= 513 samples (got ${rsExtreme.pts.length})`);
+	assert.ok(Math.hypot(rsExtreme.pts[0][0] - 180, rsExtreme.pts[0][1] - 60) < 1e-6);
+	const last = rsExtreme.pts[rsExtreme.pts.length - 1];
+	assert.ok(Math.hypot(last[0] - 280, last[1] - 120) < 1e-6);
+
+	// Large finite length avoids len * i intermediate overflow to Infinity
+	const rsHuge = W.resample([[0, 0], [1e307, 0]], 5e305);
+	assert.equal(rsHuge.pts.length, 21);
+	assert.ok(rsHuge.pts.every((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2])));
+});
