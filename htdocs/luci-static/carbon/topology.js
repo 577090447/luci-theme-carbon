@@ -1311,14 +1311,16 @@
 		if (multi) n.gwTag.textContent = main && main.tunnel ? t('Via %s', main.tunnel.iface) : t('Default route');
 
 		const mainIp = main && main.ipv4[0] ? main.ipv4[0].split('/')[0] : null;
-		n.gwTitle.textContent = mainIp || (main && main.gateway) || (main && main.l3dev) || t('No default route');
+		n.gwTitle.textContent = m.mode === 'ap'
+			? ((main && main.gateway) || mainIp || (main && main.l3dev) || t('No default route'))
+			: (mainIp || (main && main.gateway) || (main && main.l3dev) || t('No default route'));
 		const protoStr = main && main.proto ? (getOwn(PROTO_LABEL, main.proto) ? t(PROTO_LABEL[main.proto]) : main.proto.toUpperCase()) : '';
 		const natStr = main && main.nat === 'private' ? t('Double NAT') : (main && main.nat === 'shared' ? t('CGNAT') : '');
 		const dnsStr = main && main.dns[0] ? 'DNS ' + main.dns[0] : '';
 		n.gwSub.textContent = [protoStr, natStr || dnsStr].filter(Boolean).join(' · ') || '—';
 		n.gw.title = [
 			main && main.iface ? main.iface.toUpperCase() : '',
-			main && main.gateway ? t('Gateway') + ' ' + main.gateway : '',
+			m.mode === 'ap' ? mainIp : (main && main.gateway ? t('Gateway') + ' ' + main.gateway : ''),
 			main && main.ipv6[0] ? main.ipv6[0] : ''
 		].filter(Boolean).join('\n');
 

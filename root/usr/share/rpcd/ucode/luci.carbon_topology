@@ -17,8 +17,10 @@ import { cursor } from 'uci';
 import { lsdir, readfile } from 'fs';
 
 const NET = '/sys/class/net';
+const ARP = '/proc/net/arp';
 const BOARD = '/etc/board.json';
 const NETWORK = 'network';
+const ARP_MAX = 262144;
 const BOARD_MAX = 65536;
 const MAX_HOSTS = 512;
 const MAX_PER_PORT = 128;
@@ -126,6 +128,35 @@ function bridge_table() {
 	return { sig, ages, multi };
 }
 
+function pinned_gws() {
+	let gws = {}, macs = {};
+	let r = rtnl.request(rtnl.const.RTM_GETROUTE, 0, { family: rtnl.const.AF_INET, dst: PROBE4, flags: rtnl.const.RTM_F_FIB_MATCH });
+
+	if (type(r) == 'object' && type(r.gateway) == 'string')
+		gws[r.gateway] = true;
+
+	if (!length(gws))
+		return macs;
+
+	let arp = readfile(ARP, ARP_MAX);
+
+	if (type(arp) != 'string')
+		return macs;
+
+	for (let line in split(arp, '\n')) {
+		let c = split(trim(line), RE_SPACES);
+
+		if (length(c) >= 4 && gws[c[0]]) {
+			let m = norm_mac(c[3]);
+
+			if (m)
+				macs[m] = true;
+		}
+	}
+
+	return macs;
+}
+
 function wired() {
 	let tb = bridge_table();
 
@@ -143,38 +174,64 @@ function wired() {
 		});
 
 	let fdb = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_BRIDGE });
-	let out = [], per = {};
+	let cand = [], counts = {}, overflow = false;
 
 	for (let n in ((type(fdb) == 'array') ? fdb : [])) {
-		if (length(out) >= MAX_HOSTS)
-			break;
-
 		let mac = (type(n) == 'object') ? norm_mac(n.lladdr) : null;
 
 		if (!mac || is_multicast(mac) || type(n.state) != 'int' || (n.state & rtnl.const.NUD_PERMANENT) ||
-		    (type(n.flags) == 'int' && (n.flags & rtnl.const.NTF_SELF)) || !netdev(n.master) || !netdev(n.dev) ||
-		    (per[n.dev] ?? 0) >= MAX_PER_PORT)
+		    (type(n.flags) == 'int' && (n.flags & rtnl.const.NTF_SELF)) || !netdev(n.master) || !netdev(n.dev))
 			continue;
-
-		per[n.dev] = (per[n.dev] ?? 0) + 1;
 
 		let upd = n.cacheinfo?.updated;
 		let heard = !(n.state & rtnl.const.NUD_NOARP) && type(upd) == 'int' && upd >= 0;
-
-		push(out, {
-			mac,
-			port: n.dev,
-			bridge: n.master,
-			vlan: (type(n.vlan) == 'int' && n.vlan > 0 && n.vlan < 4095) ? n.vlan : null,
-			seen: heard ? int(upd / 100) : null
-		});
-
 		let a = (heard && fdb_le == null) ? tb.ages[n.master + '|' + mac] : null;
 
 		if (a && a[0] != a[1]) {
 			let dl = a[0] - upd, db = a[1] - upd;
 			fdb_le = (dl < 0 ? -dl : dl) <= (db < 0 ? -db : db);
 		}
+
+		let cnt = (counts[n.dev] ?? 0) + 1;
+		counts[n.dev] = cnt;
+
+		if (cnt > MAX_PER_PORT || length(cand) >= MAX_HOSTS)
+			overflow = true;
+
+		push(cand, {
+			mac,
+			port: n.dev,
+			bridge: n.master,
+			vlan: (type(n.vlan) == 'int' && n.vlan > 0 && n.vlan < 4095) ? n.vlan : null,
+			seen: heard ? int(upd / 100) : null
+		});
+	}
+
+	if (overflow) {
+		let pin = pinned_gws();
+		sort(cand, (a, b) => {
+			let pa = pin[a.mac] ? 0 : 1, pb = pin[b.mac] ? 0 : 1;
+
+			if (pa != pb)
+				return pa - pb;
+
+			let sa = (a.seen != null) ? a.seen : 2147483647;
+			let sb = (b.seen != null) ? b.seen : 2147483647;
+			return sa - sb;
+		});
+	}
+
+	let out = [], per = {};
+
+	for (let h in cand) {
+		if (length(out) >= MAX_HOSTS)
+			break;
+
+		if ((per[h.port] ?? 0) >= MAX_PER_PORT)
+			continue;
+
+		per[h.port] = (per[h.port] ?? 0) + 1;
+		push(out, h);
 	}
 
 	fdb_last = (type(fdb) == 'array' && now != null) ? { at: now, sig: tb.sig, hosts: out } : null;

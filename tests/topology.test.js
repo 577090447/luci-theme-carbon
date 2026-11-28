@@ -2261,3 +2261,51 @@ test('TopologyPanel recovers from render(null), handles empty uplinks, clears tu
 
 	panel.destroy();
 });
+
+test('TopologyPanel displays upstream gateway IP in AP/side-router mode and excludes resolved uplink port from wired branch', () => {
+	const env = createEnv();
+	const { C, document } = env;
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	const devs = {
+		'br-lan': { type: 'bridge', devtype: 'bridge', up: true, carrier: true, speed: '10000F', 'bridge-members': ['dheth0', 'eth0'], macaddr: '8c:8a:47:e1:ec:e8' },
+		dheth0: { devtype: 'ethernet', up: true, carrier: true, speed: '10000F', 'link-supported': [] },
+		eth0: { devtype: 'ethernet', up: true, carrier: true, 'link-supported': [], macaddr: '8c:8a:47:e1:ec:e8' }
+	};
+	const ifs = [
+		{ interface: 'lan', up: true, proto: 'dhcp', device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [{ address: '10.254.33.20', mask: 22 }], 'dns-server': ['10.0.0.68'], route: [{ target: '0.0.0.0', mask: 0, nexthop: '10.254.35.254' }] }
+	];
+	const fdb = [
+		{ mac: '1c:20:db:e4:fb:5b', port: 'eth0', bridge: 'br-lan', seen: 1 },
+		{ mac: '00:11:22:33:44:55', port: 'eth0', bridge: 'br-lan', seen: 2 }
+	];
+	const fdbPorts = C.topologyModel.resolveFdbPorts({ fdb, devs, ifs, gwMac: '1c:20:db:e4:fb:5b' });
+	assert.deepEqual(plain(fdbPorts), [], 'upstream eth0 hosts are excluded when gateway MAC resolves on eth0');
+
+	const devices = [
+		{ macaddr: '1c:20:db:e4:fb:5b', hostname: '', ipaddr: '10.254.35.254', wifi: null, gateway: true, port: null },
+		{ macaddr: '00:11:22:33:44:55', hostname: 'Peer-PC', ipaddr: '10.254.32.10', wifi: null, gateway: false, port: null }
+	];
+	const m = C.topologyModel.build({
+		board: { hostname: 'iStoreOS', model: 'QEMU Standard PC' },
+		info: { uptime: 360000 },
+		ifs, devs, devices, fdb, crowded: false,
+		gwMac: '1c:20:db:e4:fb:5b',
+		routes: [{ family: 4, dev: 'br-lan', metric: 0 }]
+	});
+	assert.equal(m.mode, 'ap');
+	assert.equal(m.uplinks[0].dev, 'eth0');
+	assert.equal(m.uplinks[0].port, 'eth0');
+	assert.equal(m.wired.mode, 'aggregate');
+	assert.equal(m.wired.ports.length, 0);
+	assert.equal(m.wired.activePorts.length, 0, 'virtual veth dheth0 without link-supported is excluded');
+
+	panel.render(m);
+	assert.equal(panel.nodes.gwKicker.textContent, 'Upstream gateway');
+	assert.equal(panel.nodes.gwTitle.textContent, '10.254.35.254', 'AP mode shows upstream gateway IP instead of duplicating router IP');
+	assert.equal(panel.nodes.rtIp.textContent, '10.254.33.20');
+	assert.equal(panel.nodes.linkMeta.textContent, 'eth0');
+	assert.equal(panel.nodes.wiredPorts.length, 0);
+	panel.destroy();
+});

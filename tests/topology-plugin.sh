@@ -18,10 +18,13 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/carbon-topo.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
 cat > "$TMP/uci.uc" <<'EOF'
-export const state = {
-	load_ok: true,
-	vlans: []
-};
+if (type(global.__topo_uci) != 'object')
+	global.__topo_uci = {
+		load_ok: true,
+		vlans: []
+	};
+
+export const state = global.__topo_uci;
 
 export function cursor() {
 	return {
@@ -36,18 +39,21 @@ export function cursor() {
 			}
 		}
 	};
-}
+};
 EOF
 
 cat > "$TMP/fs.uc" <<'EOF'
-export const state = {
-	netdevs: [],
-	files: {}
-};
+if (type(global.__topo_fs) != 'object')
+	global.__topo_fs = {
+		netdevs: [],
+		files: {}
+	};
+
+export const state = global.__topo_fs;
 
 export function lsdir(path) {
 	return (path == '/sys/class/net') ? state.netdevs : null;
-}
+};
 
 export function readfile(path, limit) {
 	let v = state.files[path];
@@ -56,17 +62,20 @@ export function readfile(path, limit) {
 		return null;
 
 	return (type(limit) == 'int' && limit >= 0 && length(v) > limit) ? substr(v, 0, limit) : v;
-}
+};
 EOF
 
 write_rtnl_body() {
 	cat <<'EOF'
-const state = {
-	calls: [],
-	fdb: [],
-	routes4: null,
-	routes6: null
-};
+if (type(global.__topo_rtnl) != 'object')
+	global.__topo_rtnl = {
+		calls: [],
+		fdb: [],
+		routes4: null,
+		routes6: null
+	};
+
+const state = global.__topo_rtnl;
 
 const CONSTS = {
 	RTM_GETNEIGH: 30,
@@ -103,16 +112,19 @@ EOF
 }
 
 # `const` is a reserved keyword in ucode; probe which export form exposes
-# `rtnl.const` to `import * as rtnl from 'rtnl'`, falling back to patching the
-# module namespace / cache inside the test harness.
+# `rtnl.const` to `import * as rtnl from 'rtnl'` inside an isolated search path.
 rtnl_ready=0
 for tail in \
 	"export { CONSTS as 'const', request, state };" \
 	"export { CONSTS as const, request, state };" \
-	"return { \"const\": CONSTS, request, state };"
+	"export default { 'const': CONSTS, request, state };"
 do
 	{ write_rtnl_body; printf '\n%s\n' "$tail"; } > "$TMP/rtnl.uc"
-	if ucode -L "$TMP/*.uc" -e 'import * as r from "rtnl"; exit(r.const?.RTM_GETNEIGH == 30 ? 0 : 1);' >/dev/null 2>&1; then
+	cat > "$TMP/probe.uc" <<'EOF'
+import * as r from 'rtnl';
+exit(r.const?.RTM_GETNEIGH == 30 && type(r.state) == 'object' ? 0 : 1);
+EOF
+	if ucode -L "$TMP/*.uc" -e 'const fn = loadfile(ARGV[0], { raw_mode: true, module_search_path: [ ARGV[1] + "/*.uc" ] }); fn();' "$TMP/probe.uc" "$TMP" >/dev/null 2>&1; then
 		rtnl_ready=1
 		break
 	fi
@@ -127,11 +139,11 @@ if ucode -h 2>&1 | grep -q '^[[:space:]]*-c'; then
 	ucode -L "$TMP/*.uc" -c -o "$TMP/plugin.uc.out" "$PLUGIN"
 	[ -s "$TMP/plugin.uc.out" ] || fail "ucode -c produced no bytecode"
 else
-	ucode -L "$TMP/*.uc" -e 'const fn = loadfile(ARGV[0], { raw_mode: true, module_search_path: [ ARGV[1] + "/*.uc" ] }); exit(type(fn) == "function" ? 0 : 1);' "$PLUGIN" "$TMP"
+	ucode -e 'const fn = loadfile(ARGV[0], { raw_mode: true, module_search_path: [ ARGV[1] + "/*.uc" ] }); exit(type(fn) == "function" ? 0 : 1);' "$PLUGIN" "$TMP"
 fi
 
-# 2. Behavioral verification of wired.call() and routes.call() against stubs.
-ucode -L "$TMP/*.uc" -e '
+# 2. Behavioral verification of wired.call() and routes.call() against isolated stubs.
+cat > "$TMP/harness.uc" <<'EOF'
 import * as rtnl_mod from "rtnl";
 import { state as uci_state } from "uci";
 import { state as fs_state } from "fs";
@@ -195,34 +207,17 @@ const fdb_rows = [
 	{ lladdr: "00:00:00:00:00:00", dev: "lan1", master: "br-lan", state: 2, flags: 0, cacheinfo: { updated: 100 } },
 	{ lladdr: "02:00:00:00:00:04", dev: "..", master: "br-lan", state: 2, flags: 0, cacheinfo: { updated: 100 } }
 ];
-for (let i = 0; i < 130; i++) {
-	push(fdb_rows, {
-		lladdr: sprintf("02:00:00:00:01:%02x", i),
-		dev: "lan3",
-		master: "br-lan",
-		state: 2,
-		flags: 0,
-		cacheinfo: { updated: 200 }
-	});
-}
 rtnl_state.fdb = fdb_rows;
 rtnl_state.calls = [];
 
 const w1 = api.wired.call();
 check(w1.crowded === false, "normal wired dump is not crowded");
 check(!exists(w1, "switches"), "switches omitted when board.json absent");
-check(length(rtnl_state.calls) == 1, "first wired.call() performs one RTM_GETNEIGH");
+check(length(rtnl_state.calls) == 1, "non-overflow wired.call() performs only one RTM_GETNEIGH");
 check(rtnl_state.calls[0].cmd == C.RTM_GETNEIGH && rtnl_state.calls[0].flags == C.NLM_F_DUMP && rtnl_state.calls[0].payload?.family == C.AF_BRIDGE, "RTM_GETNEIGH arguments match AF_BRIDGE dump");
-check(length(w1.hosts) == 130, "filters invalid/multicast/permanent/self/zero MACs and caps lan3 at 128");
+check(length(w1.hosts) == 2, "filters invalid/multicast/permanent/self/zero MACs");
 check(w1.hosts[0].mac == "aa:bb:cc:dd:ee:01" && w1.hosts[0].port == "lan1" && w1.hosts[0].bridge == "br-lan" && w1.hosts[0].vlan == 10 && w1.hosts[0].seen == 3, "first host normalized cleanly");
 check(w1.hosts[1].mac == "aa:bb:cc:dd:ee:02" && w1.hosts[1].port == "lan2" && w1.hosts[1].vlan === null && w1.hosts[1].seen === null, "NUD_NOARP host has null seen and vlan 0 -> null");
-
-let lan3_count = 0;
-for (let h in w1.hosts) {
-	if (h.port == "lan3")
-		lan3_count++;
-}
-check(lan3_count == 128, "per-port cap enforces MAX_PER_PORT=128");
 
 // --- wired.call(): 30 s signature cache hit skips RTM_GETNEIGH and refreshes seen age ---
 fs_state.files["/sys/class/net/br-lan/brforward"] =
@@ -232,9 +227,51 @@ fs_state.files["/sys/class/net/br-lan/brforward"] =
 
 const w2 = api.wired.call();
 check(length(rtnl_state.calls) == 1, "signature cache hit must not re-call RTM_GETNEIGH");
-check(w2.crowded === false && length(w2.hosts) == 130, "cached wired.call() preserves host list");
+check(w2.crowded === false && length(w2.hosts) == 2, "cached wired.call() preserves host list");
 check(w2.hosts[0].seen == 6, "cached wired.call() refreshes seen age from brforward");
 check(w2.hosts[1].seen === null, "cached wired.call() keeps null seen for NUD_NOARP host");
+
+// --- wired.call(): per-port overflow (>128) pins default gateway MAC and keeps freshest hosts ---
+const ov_rows = [];
+for (let i = 0; i < 130; i++) {
+	push(ov_rows, {
+		lladdr: sprintf("02:00:00:00:01:%02x", i),
+		dev: "lan3",
+		master: "br-lan",
+		state: 2,
+		flags: 0,
+		cacheinfo: { updated: 20000 }
+	});
+}
+push(ov_rows, {
+	lladdr: "02:00:00:00:02:01",
+	dev: "lan3",
+	master: "br-lan",
+	state: 2,
+	flags: 0,
+	cacheinfo: { updated: 100 }
+});
+push(ov_rows, {
+	lladdr: "1c:20:db:e4:fb:5b",
+	dev: "lan3",
+	master: "br-lan",
+	state: 2,
+	flags: 0,
+	cacheinfo: { updated: 5000 }
+});
+fs_state.files["/sys/class/net/br-lan/brforward"] = fdb_entry(0x1c, 0x20, 0xdb, 0xe4, 0xfb, 0x5b, 3, 0, 5000, 0);
+fs_state.files["/proc/net/arp"] =
+	"IP address       HW type     Flags       HW address            Mask     Device\n" +
+	"10.254.35.254    0x1         0x2         1c:20:db:e4:fb:5b     *        br-lan\n";
+rtnl_state.routes4 = { family: C.AF_INET, dst: null, table: C.RT_TABLE_MAIN, type: C.RTN_UNICAST, oif: "br-lan", gateway: "10.254.35.254", priority: 0 };
+rtnl_state.fdb = ov_rows;
+rtnl_state.calls = [];
+
+const w_ov = api.wired.call();
+check(w_ov.crowded === false && length(w_ov.hosts) == 128, "per-port overflow strictly enforces MAX_PER_PORT=128");
+check(w_ov.hosts[0].mac == "1c:20:db:e4:fb:5b", "pinned default gateway MAC survives MAX_PER_PORT cap at index 0");
+check(w_ov.hosts[1].mac == "02:00:00:00:02:01" && w_ov.hosts[1].seen == 1, "freshest non-gateway host survives MAX_PER_PORT cap ahead of stale entries");
+rtnl_state.calls = [];
 
 // --- wired.call(): flood guard (brforward > 64 KiB -> { hosts: [], crowded: true }) ---
 let big = fdb_entry(2, 0, 0, 0, 0, 1, 1, 0, 100, 0);
@@ -246,13 +283,13 @@ fs_state.files["/sys/class/net/br-lan/brforward"] = big;
 
 const w3 = api.wired.call();
 check(w3.crowded === true && type(w3.hosts) == "array" && length(w3.hosts) == 0, "flood guard returns empty crowded response");
-check(length(rtnl_state.calls) == 1, "flood guard skips RTM_GETNEIGH");
+check(length(rtnl_state.calls) == 0, "flood guard skips RTM_GETNEIGH");
 
 // Cache was cleared on flood; recovering triggers a fresh RTM_GETNEIGH
 fs_state.files["/sys/class/net/br-lan/brforward"] = fdb_entry(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01, 1, 0, 300, 0);
 rtnl_state.fdb = [];
 const w4 = api.wired.call();
-check(w4.crowded === false && length(w4.hosts) == 0 && length(rtnl_state.calls) == 2, "recovery after flood refreshes via RTM_GETNEIGH");
+check(w4.crowded === false && length(w4.hosts) == 0 && length(rtnl_state.calls) == 1, "recovery after flood refreshes via RTM_GETNEIGH");
 
 // --- wired.call(): swconfig switch_vlan (UCI) and board.json roles fallback ---
 fs_state.files["/etc/board.json"] = sprintf("%J", {
@@ -331,4 +368,5 @@ const r5 = api.routes.call();
 check(r5.routes === null, "both null families yield { routes: null }");
 
 print("topology plugin ucode tests OK\n");
-' "$PLUGIN" "$TMP"
+EOF
+ucode -L "$TMP/*.uc" -e 'const fn = loadfile(ARGV[1] + "/harness.uc", { raw_mode: true, module_search_path: [ ARGV[1] + "/*.uc" ] }); fn();' "$PLUGIN" "$TMP"
