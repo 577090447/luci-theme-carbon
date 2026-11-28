@@ -462,6 +462,174 @@ test('topologyModel detects AP / side-router mode and resolves upstream bridge p
 	assert.deepEqual(crowdedApModel.wired.activePorts.map((p) => p.port), ['lan1', 'lan2'], 'all active LAN ports preserved when FDB is crowded');
 });
 
+test('topologyModel supports wireless backhaul (sta / mesh / *.staN WDS) in gwVia() and explicit input.gwMac in build()', () => {
+	const C = loadAll();
+	const M = C.topologyModel;
+
+	const devs = {
+		'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1', 'lan2', 'phy1-ap0', 'phy1-sta0', 'phy1-ap0.sta1'], macaddr: 'aa:00:00:00:00:10' },
+		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		lan2: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		'phy1-ap0': { devtype: 'wlan', up: true, carrier: true },
+		'phy1-sta0': { devtype: 'wlan', up: true, carrier: true },
+		'phy1-ap0.sta1': { devtype: 'wlan', up: true, carrier: true }
+	};
+	const ifs = [
+		{ interface: 'loopback', up: true, proto: 'static', device: 'lo', l3_device: 'lo', route: [] },
+		{
+			interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan',
+			'ipv4-address': [{ address: '192.168.1.3', mask: 24 }],
+			route: [{ target: '0.0.0.0', mask: 0, nexthop: '192.168.1.1' }]
+		}
+	];
+	const wireless = {
+		radio1: {
+			up: true,
+			config: { band: '5g', channel: '36', htmode: 'HE80' },
+			interfaces: [
+				{ ifname: 'phy1-ap0', config: { mode: 'ap', ssid: 'Repeater-5G', encryption: 'sae' }, iwinfo: { mode: 'Master' } },
+				{ ifname: 'phy1-sta0', config: { mode: 'sta', ssid: 'Main-5G' }, iwinfo: { mode: 'Client' } }
+			]
+		}
+	};
+	const devices = [
+		{ macaddr: 'aa:bb:cc:dd:ee:01', hostname: 'Gateway', ipaddr: '192.168.1.1', wifi: null, gateway: true },
+		{ macaddr: 'aa:bb:cc:dd:ee:11', hostname: 'PC1', ipaddr: '192.168.1.51', wifi: null, gateway: false },
+		{ macaddr: 'aa:bb:cc:dd:ee:12', hostname: 'PC2', ipaddr: '192.168.1.52', wifi: null, gateway: false }
+	];
+
+	// 1. STA backhaul (phy1-sta0) is accepted as AP uplink while lan1/lan2 remain LAN client ports
+	const staFdb = [
+		{ mac: 'aa:bb:cc:dd:ee:01', port: 'phy1-sta0', bridge: 'br-lan', seen: 2 },
+		{ mac: 'aa:bb:cc:dd:ee:11', port: 'lan1', bridge: 'br-lan', seen: 3 },
+		{ mac: 'aa:bb:cc:dd:ee:12', port: 'lan2', bridge: 'br-lan', seen: 4 }
+	];
+	const staModel = plain(M.build({
+		board: { hostname: 'Repeater-STA' }, info: { uptime: 120 },
+		ifs, devs, wireless, devices, fdb: staFdb, crowded: false,
+		devRates: new Map([['phy1-sta0', { rx: 400000, tx: 100000 }]])
+	}));
+	assert.equal(staModel.mode, 'ap');
+	assert.equal(staModel.uplinks[0].dev, 'phy1-sta0', 'STA wireless backhaul selected as uplink dev');
+	assert.equal(staModel.uplinks[0].port, 'phy1-sta0', 'STA wireless backhaul selected as uplink port');
+	assert.equal(staModel.uplinks[0].statsDev, 'phy1-sta0', 'STA wireless backhaul selected as uplink statsDev');
+	assert.deepEqual(staModel.uplinks[0].rate, { down: 400000, up: 100000 });
+	assert.deepEqual(staModel.wired.ports.map((p) => p.port), ['lan1', 'lan2'], 'LAN ports preserved behind wireless backhaul');
+	assert.deepEqual(staModel.wired.activePorts.map((p) => p.port), ['lan1', 'lan2']);
+
+	// 1b. Single-wired-port repeater with STA backhaul: resolveFdbPorts keeps lan1 as LAN port instead of treating it as uplink
+	const singlePortDevs = {
+		'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1', 'phy1-ap0', 'phy1-sta0'] },
+		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		'phy1-ap0': { devtype: 'wlan', up: true, carrier: true },
+		'phy1-sta0': { devtype: 'wlan', up: true, carrier: true }
+	};
+	const singlePortResolved = plain(M.resolveFdbPorts({
+		fdb: [
+			{ mac: 'aa:bb:cc:dd:ee:01', port: 'phy1-sta0', bridge: 'br-lan', seen: 1 },
+			{ mac: 'aa:bb:cc:dd:ee:11', port: 'lan1', bridge: 'br-lan', seen: 2 }
+		],
+		devs: singlePortDevs, ifs, wireless, gwMac: 'aa:bb:cc:dd:ee:01'
+	}));
+	assert.deepEqual(singlePortResolved, [{ mac: 'aa:bb:cc:dd:ee:11', port: 'lan1' }], 'resolveFdbPorts preserves sole wired port lan1 behind STA backhaul');
+
+	// 2. WDS slave interface (phy1-ap0.sta1) is recognized even when absent from top-level wireless SSIDs
+	const wdsFdb = [
+		{ mac: 'aa:bb:cc:dd:ee:01', port: 'phy1-ap0.sta1', bridge: 'br-lan', seen: 1 },
+		{ mac: 'aa:bb:cc:dd:ee:11', port: 'lan1', bridge: 'br-lan', seen: 3 },
+		{ mac: 'aa:bb:cc:dd:ee:12', port: 'lan2', bridge: 'br-lan', seen: 4 }
+	];
+	const wdsModel = plain(M.build({
+		board: { hostname: 'Repeater-WDS' }, info: { uptime: 120 },
+		ifs, devs, wireless, devices, fdb: wdsFdb, crowded: false
+	}));
+	assert.equal(wdsModel.uplinks[0].dev, 'phy1-ap0.sta1', 'WDS *.staN interface selected as uplink dev');
+	assert.equal(wdsModel.uplinks[0].port, 'phy1-ap0.sta1', 'WDS *.staN interface selected as uplink port');
+	assert.equal(wdsModel.uplinks[0].statsDev, 'phy1-ap0.sta1', 'WDS *.staN interface selected as uplink statsDev');
+
+	// 3. Mesh backhaul (phy0-mesh0) and custom-named iwinfo Client / Mesh Point interfaces are accepted
+	const meshDevs = {
+		'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1', 'lan2', 'phy0-mesh0', 'wlan0', 'ath0'] },
+		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		lan2: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		'phy0-mesh0': { devtype: 'wlan', up: true, carrier: true },
+		wlan0: { devtype: 'wlan', up: true, carrier: true },
+		ath0: { devtype: 'wlan', up: true, carrier: true }
+	};
+	const customWireless = {
+		radio0: {
+			up: true,
+			interfaces: [
+				{ ifname: 'wlan0', config: {}, iwinfo: { mode: 'Client' } },
+				{ ifname: 'ath0', config: {}, iwinfo: { mode: 'Mesh Point' } }
+			]
+		}
+	};
+	for (const bhPort of ['phy0-mesh0', 'wlan0', 'ath0']) {
+		const m = plain(M.build({
+			board: { hostname: 'Mesh' }, info: { uptime: 60 },
+			ifs, devs: meshDevs, wireless: customWireless, devices,
+			fdb: [{ mac: 'aa:bb:cc:dd:ee:01', port: bhPort, bridge: 'br-lan', seen: 2 }],
+			crowded: false
+		}));
+		assert.equal(m.uplinks[0].dev, bhPort, `${bhPort} recognized as wireless backhaul dev`);
+		assert.equal(m.uplinks[0].port, bhPort, `${bhPort} recognized as wireless backhaul port`);
+		assert.equal(m.uplinks[0].statsDev, bhPort, `${bhPort} recognized as wireless backhaul statsDev`);
+	}
+
+	// 4. Ordinary AP wireless port (phy1-ap0) is STILL rejected by gwVia()
+	const apOnlyFdb = [
+		{ mac: 'aa:bb:cc:dd:ee:01', port: 'phy1-ap0', bridge: 'br-lan', seen: 1 },
+		{ mac: 'aa:bb:cc:dd:ee:11', port: 'lan1', bridge: 'br-lan', seen: 3 },
+		{ mac: 'aa:bb:cc:dd:ee:12', port: 'lan2', bridge: 'br-lan', seen: 4 }
+	];
+	const apRejectModel = plain(M.build({
+		board: { hostname: 'AP-Reject' }, info: { uptime: 120 },
+		ifs, devs, wireless, devices, fdb: apOnlyFdb, crowded: false
+	}));
+	assert.equal(apRejectModel.uplinks[0].port, null, 'ordinary AP phy1-ap0 must not be chosen as uplink port');
+	assert.equal(apRejectModel.uplinks[0].dev, 'br-lan', 'ordinary AP rejection keeps bridge dev');
+	assert.equal(apRejectModel.uplinks[0].statsDev, 'br-lan', 'ordinary AP rejection keeps bridge statsDev');
+
+	// 5. Explicit input.gwMac in build() works symmetrically with resolveFdbPorts() (e.g. bridged WAN absent from LAN devices)
+	const wanBrDevs = {
+		'br-wan': { type: 'bridge', up: true, 'bridge-members': ['wan1', 'wan2'] },
+		wan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		wan2: { devtype: 'dsa', up: true, carrier: true, speed: '2500F' },
+		'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1'] },
+		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' }
+	};
+	const wanBrIfs = [
+		{
+			interface: 'wan', up: true, proto: 'dhcp', device: 'br-wan', l3_device: 'br-wan',
+			'ipv4-address': [{ address: '203.0.113.20', mask: 24 }],
+			route: [{ target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' }]
+		},
+		{
+			interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan',
+			'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], route: []
+		}
+	];
+	const wanBrFdb = [
+		{ mac: 'cc:dd:ee:ff:00:01', port: 'wan2', bridge: 'br-wan', seen: 2 },
+		{ mac: 'aa:bb:cc:dd:ee:22', port: 'lan1', bridge: 'br-lan', seen: 3 }
+	];
+	const wanBrDevices = [
+		{ macaddr: 'aa:bb:cc:dd:ee:22', hostname: 'Desktop', ipaddr: '192.168.1.40', wifi: null, gateway: false }
+	];
+	const wanBrModel = plain(M.build({
+		board: { hostname: 'BridgedWAN' }, info: { uptime: 300 },
+		ifs: wanBrIfs, devs: wanBrDevs, devices: wanBrDevices,
+		fdb: wanBrFdb, crowded: false, gwMac: 'CC:DD:EE:FF:00:01'
+	}));
+	assert.equal(wanBrModel.mode, 'router');
+	assert.equal(wanBrModel.uplinks[0].dev, 'wan2', 'explicit input.gwMac resolves bridged WAN member dev');
+	assert.equal(wanBrModel.uplinks[0].port, 'wan2', 'explicit input.gwMac resolves bridged WAN member port');
+	assert.equal(wanBrModel.uplinks[0].statsDev, 'wan2', 'explicit input.gwMac resolves bridged WAN member statsDev');
+	assert.equal(wanBrModel.uplinks[0].speed.mbps, 2500);
+	assert.deepEqual(wanBrModel.wired.ports.map((p) => p.port), ['lan1']);
+});
+
 test('topologyModel promotes softwire (dslite / map / 464xlat) to underlying IPv6 carrier without leaking into networks', () => {
 	const C = loadAll();
 	const M = C.topologyModel;

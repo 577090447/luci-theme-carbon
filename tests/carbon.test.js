@@ -1803,3 +1803,55 @@ test('mergeDevices ignores null/empty fdbPorts and radio filter supports showAll
 	assert.equal(clients.querySelectorAll('.cb-list li').length, 15);
 	assert.equal(clients.querySelector('.cb-more').textContent, 'Show less');
 });
+
+test('Dashboard.mount passes unfiltered ARP gwMac to topologyModel.build() for bridged WAN uplinks', async () => {
+	const env = createDashboardEnv({ withTopology: true });
+	const host = env.document.createElement('div');
+	env.body.appendChild(host);
+	const P = {
+		board: () => Promise.resolve({ hostname: 'BridgedWanBox', model: 'Router' }),
+		interfaces: () => Promise.resolve([
+			{
+				interface: 'wan', up: true, proto: 'dhcp', device: 'br-wan', l3_device: 'br-wan',
+				'ipv4-address': [{ address: '203.0.113.20', mask: 24 }],
+				route: [{ target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' }]
+			},
+			{
+				interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan',
+				'ipv4-address': [{ address: '192.168.1.1', mask: 24 }]
+			}
+		]),
+		allDevices: () => Promise.resolve({
+			'br-wan': { up: true, type: 'bridge', 'bridge-members': ['wan1', 'wan2'] },
+			wan1: { up: true, devtype: 'dsa', carrier: true, speed: '1000F' },
+			wan2: { up: true, devtype: 'dsa', carrier: true, speed: '2500F' },
+			'br-lan': { up: true, type: 'bridge', 'bridge-members': ['lan1'] },
+			lan1: { up: true, devtype: 'dsa', carrier: true, speed: '1000F' }
+		}),
+		topologyWired: () => Promise.resolve({
+			hosts: [
+				{ mac: 'cc:dd:ee:ff:00:01', port: 'wan2', bridge: 'br-wan', seen: 1 },
+				{ mac: 'e4:c7:67:12:7d:01', port: 'lan1', bridge: 'br-lan', seen: 2 }
+			],
+			crowded: false
+		}),
+		topologyRoutes: () => Promise.resolve({ routes: [{ family: 4, dev: 'br-wan', metric: 0 }] }),
+		leases: () => Promise.resolve({
+			dhcp_leases: [{ hostname: 'Desktop', ipaddr: '192.168.1.10', macaddr: 'e4:c7:67:12:7d:01', expires: 3600 }]
+		}),
+		wireless: () => Promise.resolve({}),
+		neighbors: () => Promise.resolve(
+			'IP address HW type Flags HW address Mask Device\n' +
+			'203.0.113.1 0x1 0x2 cc:dd:ee:ff:00:01 * br-wan\n' +
+			'192.168.1.10 0x1 0x2 e4:c7:67:12:7d:01 * br-lan\n'
+		)
+	};
+
+	const dash = env.C.Dashboard.mount(host, P, {
+		dashboardAttr: 'hero=0;topology=1;sections=topology details;monitor=none;tiles=none;details=clients'
+	});
+	await env.flush();
+
+	const linkMeta = dash.querySelector('.cb-topo-link-meta').textContent;
+	assert.equal(linkMeta, 'wan2 · 2.5G FD', `bridged WAN gateway MAC resolves wan2 dev and speed (got: ${linkMeta})`);
+});

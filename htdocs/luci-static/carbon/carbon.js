@@ -3404,7 +3404,7 @@
 				rateData: null, rateSeen: false, rateSource: '', rateNext: 0, rateGeneration: 0,
 				devTrack: new Map(),
 				allDevs: null, topoRates: new Map(), topoPrevDevs: null, topoRateGen: 0,
-				fdb: null, fdbCrowded: false, fdbSwitches: null, routes: null,
+				fdb: null, fdbCrowded: false, fdbSwitches: null, routes: null, gwMac: null,
 				topoBackendRetryAt: 0, clientFilter: null,
 				fetched: { ifs: false, devices: false, wireless: false, stations: false, info: false, conntrack: false, temps: false, cpu: false, topoBackend: false }
 			};
@@ -3756,7 +3756,7 @@
 					board: st.board, info: st.info, ifs: st.ifs, devs: st.allDevs,
 					wireless: st.wireless, stations: st.stations, devices: st.devices,
 					fdb: st.fdb, crowded: st.fdbCrowded, switches: st.fdbSwitches,
-					routes: st.routes, devRates: st.topoRates
+					routes: st.routes, gwMac: st.gwMac, devRates: st.topoRates
 				});
 				view.topology.render(model);
 			}
@@ -4417,6 +4417,7 @@
 					st.fdbCrowded = false;
 					st.fdbSwitches = null;
 					st.routes = null;
+					st.gwMac = null;
 					st.fetched.topoBackend = false;
 				}
 				if (!needs.allDevices) st.allDevs = null;
@@ -4514,6 +4515,7 @@
 					const gwEntry = (arp && arp.find((n) => n.gateway)) ||
 						(r[3] != null ? C.parseArp(r[3], null, st.ifs).find((n) => n.gateway) : null);
 					const gwMac = gwEntry ? gwEntry.mac : null;
+					st.gwMac = curNeeds.topologyBackend ? gwMac : null;
 					const fdbPorts = (curNeeds.topologyBackend && C.topologyModel && Array.isArray(st.fdb) && !st.fdbCrowded)
 						? C.topologyModel.resolveFdbPorts({ fdb: st.fdb, crowded: st.fdbCrowded, devs: st.allDevs, ifs: st.ifs, wireless: st.wireless, switches: st.fdbSwitches, routes: st.routes, gwMac: gwMac })
 						: [];

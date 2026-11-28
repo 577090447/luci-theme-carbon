@@ -11,6 +11,7 @@
 	const N_ = (s) => s;
 
 	const WIRELESS_NAME = /^(wlan\d|phy[0-9a-z]*-|ath\d|wl\d|ra\d|rai\d|rax\d|mld\d)/;
+	const BACKHAUL_WL_NAME = /(?:^|-)sta\d|\bsta\d+$|\.sta\d+$|(?:^|-)mesh\d/i;
 	const WAN_PROTO = /^(pppoe|ppp|pppoa|pptp|l2tp|qmi|mbim|ncm|modemmanager|3g|wwan|dslite|map|464xlat)$/;
 	const SOFTWIRE = /^(dslite|map|464xlat)$/;
 	const TUNNEL = /^(wireguard|openvpn|openconnect|openfortivpn|vpnc|sstp|gre|gretap|grev6|grev6tap|vti|vtiv6|xfrm|ipip|6in4|6to4|6rd|vxlan|vxlan6)$/;
@@ -92,6 +93,26 @@
 			});
 		});
 		return names;
+	}
+
+	function backhaulWirelessNamesFrom(w) {
+		const names = new Set();
+		const src = obj(w);
+		Object.keys(src).forEach((r) => {
+			arr(obj(getOwn(src, r)).interfaces).forEach((i) => {
+				if (!i) return;
+				const cfgMode = String(obj(i.config).mode || '').toLowerCase();
+				const iwMode = String(obj(i.iwinfo).mode || '');
+				if (cfgMode !== 'sta' && cfgMode !== 'mesh' && iwMode !== 'Client' && iwMode !== 'Mesh Point') return;
+				const n = i.ifname || (i.iwinfo && i.iwinfo.ifname);
+				if (typeof n === 'string' && n) names.add(n);
+			});
+		});
+		return names;
+	}
+
+	function isWirelessBackhaul(name, bhNames) {
+		return !!((bhNames && bhNames.has(name)) || BACKHAUL_WL_NAME.test(String(name || '')));
 	}
 
 	function isExplicitWan(i) {
@@ -340,7 +361,7 @@
 		return set;
 	}
 
-	function resolveUplinks(ifs, devs, wlNames, kernel, fdb, gwMac) {
+	function resolveUplinks(ifs, devs, wlNames, kernel, fdb, gwMac, bhNames) {
 		devs = obj(devs);
 		gwMac = normMac(gwMac);
 		const { groups, ranked } = groupLines(ifs, devs, kernel);
@@ -379,7 +400,8 @@
 			let best = null;
 			fdb.forEach((h) => {
 				if (!h || normMac(h.mac) !== gwMac || h.bridge !== br) return;
-				if (typeof h.port !== 'string' || !h.port || isWirelessDev(h.port, getOwn(devs, h.port), wlNames)) return;
+				if (typeof h.port !== 'string' || !h.port) return;
+				if (isWirelessDev(h.port, getOwn(devs, h.port), wlNames) && !isWirelessBackhaul(h.port, bhNames)) return;
 				const seen = finite(h.seen) && h.seen >= 0 ? h.seen : Infinity;
 				if (!best || seen < best.seen) best = { port: h.port, seen };
 			});
@@ -426,11 +448,12 @@
 		const devs = obj(opts.devs);
 		const switches = obj(opts.switches);
 		const wlNames = wirelessNamesFrom(opts.wireless);
+		const bhNames = backhaulWirelessNamesFrom(opts.wireless);
 		const ownMacs = opts.ownMacs || collectOwnMacs(devs, opts.wireless);
 		const gwMac = normMac(opts.gwMac);
 		const uplinks = Array.isArray(opts.uplinks)
 			? opts.uplinks
-			: resolveUplinks(opts.ifs, devs, wlNames, opts.routes || null, opts.fdb, gwMac).allUplinks;
+			: resolveUplinks(opts.ifs, devs, wlNames, opts.routes || null, opts.fdb, gwMac, bhNames).allUplinks;
 		const uplinkPorts = uplinkPortSet(uplinks);
 		const byMac = new Map();
 		opts.fdb.forEach((h) => {
@@ -687,16 +710,18 @@
 		const devRates = input.devRates instanceof Map ? input.devRates : new Map();
 		const switches = obj(input.switches);
 		const wlNames = wirelessNamesFrom(wireless);
+		const bhNames = backhaulWirelessNamesFrom(wireless);
 		const ownMacs = collectOwnMacs(devs, wireless);
 		const gwDev = devices ? devices.find((d) => d && d.gateway) : null;
-		const gwMac = gwDev ? normMac(gwDev.macaddr) : null;
+		const gwMac = normMac(input.gwMac) || (gwDev ? normMac(gwDev.macaddr) : null);
 		const fdbAvailable = Array.isArray(input.fdb) && !input.crowded;
 
 		const resolved = resolveUplinks(
 			ifs, devs, wlNames,
 			Array.isArray(input.routes) ? input.routes : null,
 			fdbAvailable ? input.fdb : null,
-			gwMac
+			gwMac,
+			bhNames
 		);
 		const { uplinks, allUplinks, overflowUplinks, skipIfaces, skipDevs } = resolved;
 		uplinks.forEach((u) => {
