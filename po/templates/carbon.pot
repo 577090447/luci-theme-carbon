@@ -49,6 +49,7 @@ msgid "%s left"
 msgstr ""
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/carbon/topology.js
 msgid "+%d more"
 msgstr ""
 

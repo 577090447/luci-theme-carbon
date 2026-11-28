@@ -3398,14 +3398,15 @@
 				board: null, ifs: null, netdevs: null, netdevsAt: 0,
 				info: null, conntrack: null, temps: null,
 				wireless: undefined, noRadio: !urls.wireless,
-				aps: null, stations: undefined, hints: null, hintsAt: 0, devices: null, wifiCount: null,
+				aps: null, apsBands: {}, stations: undefined, hints: null, hintsAt: 0,
+				rawLeases: null, rawNeighbors: null, devices: null, wifiCount: null,
 				prevCpu: null, cpuPct: null, cpuCores: 0, loadHistory: [],
 				showAll: false,
 				rateData: null, rateSeen: false, rateSource: '', rateNext: 0, rateGeneration: 0,
 				devTrack: new Map(),
 				allDevs: null, topoRates: new Map(), topoPrevDevs: null, topoRateGen: 0,
-				fdb: null, fdbCrowded: false, fdbSwitches: null, routes: null, gwMac: null,
-				topoBackendRetryAt: 0, clientFilter: null,
+				fdb: null, fdbCrowded: false, fdbSwitches: null, routes: null, gateways: null,
+				topoBackendRetryAt: 0, topoBackendGen: 0, topoBackendInFlight: false, clientFilter: null,
 				fetched: { ifs: false, devices: false, wireless: false, stations: false, info: false, conntrack: false, temps: false, cpu: false, topoBackend: false }
 			};
 			const deviceRates = new C.DeviceRates();
@@ -3756,7 +3757,7 @@
 					board: st.board, info: st.info, ifs: st.ifs, devs: st.allDevs,
 					wireless: st.wireless, stations: st.stations, devices: st.devices,
 					fdb: st.fdb, crowded: st.fdbCrowded, switches: st.fdbSwitches,
-					routes: st.routes, gwMac: st.gwMac, devRates: st.topoRates
+					routes: st.routes, gateways: st.gateways, devRates: st.topoRates
 				});
 				view.topology.render(model);
 			}
@@ -4251,6 +4252,12 @@
 						st.clientFilter = null;
 						st.showAll = false;
 					}
+					if (!computeNeeds(activeLayout).topologyBackend) {
+						if (st.fetched.topoBackend || st.fdb || st.routes || st.gateways || st.topoBackendInFlight) {
+							clearTopoBackend();
+							if (st.fetched.devices) recomputeDevices();
+						}
+					}
 
 					paintBoard();
 					paintHeroNet();
@@ -4367,10 +4374,11 @@
 				if (needs.board && !st.board) safe(P.board).then((b) => { if (b) { st.board = b; paintBoard(); paintTopology(); } });
 				if ((needs.interfaces && !st.fetched.ifs) || (needs.leases && !st.fetched.devices) ||
 					(needs.wireless && !st.fetched.wireless) || (needs.stations && !st.fetched.stations) ||
-					(needs.allDevices && !st.allDevs && typeof P.allDevices === 'function') ||
-					(needs.topologyBackend && !st.fetched.topoBackend && Date.now() >= st.topoBackendRetryAt &&
-						(typeof P.topologyWired === 'function' || typeof P.topologyRoutes === 'function')))
+					(needs.allDevices && !st.allDevs && typeof P.allDevices === 'function'))
 					slow();
+				if (needs.topologyBackend && !st.fetched.topoBackend && Date.now() >= st.topoBackendRetryAt &&
+					(typeof P.topologyWired === 'function' || typeof P.topologyRoutes === 'function'))
+					pollTopologyBackend();
 				if ((needs.info && !st.fetched.info) || (needs.conntrack && !st.fetched.conntrack) || (needs.temps && !st.fetched.temps))
 					mid();
 				if ((needs.cpu && !st.fetched.cpu) || (needs.devStats && view.traffic.some((tc) => tc.dev && !st.devTrack.has(tc.dev))) ||
@@ -4410,22 +4418,102 @@
 			});
 			C.loadBrands().then((d) => { if (d && st.devices) paintClients(); });
 
-			async function slow() {
+			function clearTopoBackend() {
+				st.topoBackendGen++;
+				st.topoBackendInFlight = false;
+				st.fdb = null;
+				st.fdbCrowded = false;
+				st.fdbSwitches = null;
+				st.routes = null;
+				st.gateways = null;
+				st.fetched.topoBackend = false;
+			}
+
+			function recomputeDevices() {
+				const curNeeds = computeNeeds(activeLayout);
+				const leases = st.rawLeases && Array.isArray(st.rawLeases.dhcp_leases) ? st.rawLeases.dhcp_leases : null;
+				const arp = st.rawNeighbors != null ? C.parseArp(st.rawNeighbors, C.lanDevices(st.ifs), st.ifs) : null;
+				const allArp = st.rawNeighbors != null ? C.parseArp(st.rawNeighbors, null, st.ifs) : null;
+				const gateways = allArp ? allArp.filter((n) => n.gateway).map((n) => ({ ip: n.ip, mac: n.mac, dev: n.dev })) : null;
+				st.gateways = curNeeds.topologyBackend ? gateways : null;
+				const fdbPorts = (curNeeds.topologyBackend && C.topologyModel && Array.isArray(st.fdb) && !st.fdbCrowded)
+					? C.topologyModel.resolveFdbPorts({ fdb: st.fdb, crowded: st.fdbCrowded, devs: st.allDevs, ifs: st.ifs, wireless: st.wireless, switches: st.fdbSwitches, routes: st.routes, gateways: gateways })
+					: [];
+				st.devices = (leases || arp || st.stations || fdbPorts.length) ? C.mergeDevices({
+					leases: leases, leases6: st.rawLeases && st.rawLeases.dhcp6_leases, stations: st.stations, arp: arp, fdbPorts: fdbPorts, hints: st.hints, bands: st.apsBands
+				}) : null;
+				st.wifiCount = (st.devices && Array.isArray(st.stations)) ? st.devices.filter((d) => d.wifi).length : null;
+			}
+
+			async function pollTopologyBackend() {
 				const needs = computeNeeds(activeLayout);
 				if (!needs.topologyBackend) {
-					st.fdb = null;
-					st.fdbCrowded = false;
-					st.fdbSwitches = null;
-					st.routes = null;
-					st.gwMac = null;
-					st.fetched.topoBackend = false;
+					if (st.fetched.topoBackend || st.fdb || st.routes || st.gateways || st.topoBackendInFlight) clearTopoBackend();
+					return;
 				}
+				if (st.topoBackendInFlight || Date.now() < st.topoBackendRetryAt) return;
+				if (typeof P.topologyWired !== 'function' && typeof P.topologyRoutes !== 'function') {
+					st.fetched.topoBackend = true;
+					return;
+				}
+				st.topoBackendInFlight = true;
+				const gen = st.topoBackendGen;
+				let anyUnavail = false;
+				const pWired = callTopo(P.topologyWired).then((wiredOut) => {
+					if (gen !== st.topoBackendGen || !computeNeeds(activeLayout).topologyBackend) return;
+					if (wiredOut.unavail) {
+						anyUnavail = true;
+						st.topoBackendRetryAt = Date.now() + 60000;
+						st.fdb = null;
+						st.fdbCrowded = false;
+						st.fdbSwitches = null;
+					}
+					else if (!wiredOut.skipped) {
+						const wiredRes = wiredOut.ok ? wiredOut.val : null;
+						if (wiredRes && typeof wiredRes === 'object') {
+							st.fdb = Array.isArray(wiredRes.hosts) ? wiredRes.hosts : null;
+							st.fdbCrowded = !!wiredRes.crowded;
+							st.fdbSwitches = wiredRes.switches && typeof wiredRes.switches === 'object' && !Array.isArray(wiredRes.switches) ? wiredRes.switches : null;
+						}
+						else {
+							st.fdb = null;
+							st.fdbCrowded = false;
+							st.fdbSwitches = null;
+						}
+					}
+					if (st.fetched.devices) { recomputeDevices(); paintClients(); }
+					paintTopology();
+				});
+				const pRoutes = callTopo(P.topologyRoutes).then((routesOut) => {
+					if (gen !== st.topoBackendGen || !computeNeeds(activeLayout).topologyBackend) return;
+					if (routesOut.unavail) {
+						anyUnavail = true;
+						st.topoBackendRetryAt = Date.now() + 60000;
+						st.routes = null;
+					}
+					else if (!routesOut.skipped) {
+						const routesRes = routesOut.ok ? routesOut.val : null;
+						st.routes = routesRes && Array.isArray(routesRes.routes) ? routesRes.routes : null;
+					}
+					if (st.fetched.devices && Array.isArray(st.fdb) && !st.fdbCrowded) { recomputeDevices(); paintClients(); }
+					paintTopology();
+				});
+				await Promise.all([pWired, pRoutes]);
+				if (gen !== st.topoBackendGen) return;
+				st.topoBackendInFlight = false;
+				st.fetched.topoBackend = true;
+				if (!anyUnavail) st.topoBackendRetryAt = 0;
+			}
+
+			async function slow() {
+				const needs = computeNeeds(activeLayout);
+				if (!needs.topologyBackend && (st.fetched.topoBackend || st.fdb || st.routes || st.gateways || st.topoBackendInFlight))
+					clearTopoBackend();
 				if (!needs.allDevices) st.allDevs = null;
 				const now = Date.now();
 				const hintsDue = needs.hints && now - st.hintsAt > 30000;
 				const netdevsDue = needs.netdevs && now - st.netdevsAt > 30000;
 				const allDevsDue = needs.allDevices && !st.allDevs && typeof P.allDevices === 'function';
-				const topoBackendDue = needs.topologyBackend && now >= st.topoBackendRetryAt;
 				const known = st.aps;
 				const r = await Promise.all([
 					needs.interfaces ? safe(P.interfaces) : Promise.resolve(undefined),
@@ -4435,9 +4523,7 @@
 					hintsDue ? safe(P.hostHints) : Promise.resolve(st.hints),
 					needs.stations && known && known.length && P.stations ? safe(() => P.stations(known)) : Promise.resolve(null),
 					netdevsDue ? safe(P.netDevices) : Promise.resolve(st.netdevs),
-					allDevsDue ? safe(P.allDevices) : Promise.resolve(undefined),
-					topoBackendDue ? callTopo(P.topologyWired) : Promise.resolve({ skipped: true }),
-					topoBackendDue ? callTopo(P.topologyRoutes) : Promise.resolve({ skipped: true })
+					allDevsDue ? safe(P.allDevices) : Promise.resolve(undefined)
 				]);
 
 				const curNeeds = computeNeeds(activeLayout);
@@ -4455,47 +4541,16 @@
 				if (allDevsDue && curNeeds.allDevices && !st.allDevs && r[7] && typeof r[7] === 'object' && !Array.isArray(r[7]))
 					st.allDevs = r[7];
 
-				if (topoBackendDue && curNeeds.topologyBackend) {
-					st.fetched.topoBackend = true;
-					const wiredOut = r[8], routesOut = r[9];
-					if (wiredOut.unavail || routesOut.unavail) {
-						st.topoBackendRetryAt = Date.now() + 60000;
-						st.fdb = null;
-						st.fdbCrowded = false;
-						st.fdbSwitches = null;
-						st.routes = null;
-					}
-					else {
-						st.topoBackendRetryAt = 0;
-						if (!wiredOut.skipped) {
-							const wiredRes = wiredOut.ok ? wiredOut.val : null;
-							if (wiredRes && typeof wiredRes === 'object') {
-								st.fdb = Array.isArray(wiredRes.hosts) ? wiredRes.hosts : null;
-								st.fdbCrowded = !!wiredRes.crowded;
-								st.fdbSwitches = wiredRes.switches && typeof wiredRes.switches === 'object' && !Array.isArray(wiredRes.switches) ? wiredRes.switches : null;
-							}
-							else {
-								st.fdb = null;
-								st.fdbCrowded = false;
-								st.fdbSwitches = null;
-							}
-						}
-						if (!routesOut.skipped) {
-							const routesRes = routesOut.ok ? routesOut.val : null;
-							st.routes = routesRes && Array.isArray(routesRes.routes) ? routesRes.routes : null;
-						}
-					}
-				}
-
 				if (hintsDue && r[4] && typeof r[4] === 'object') { st.hints = r[4]; st.hintsAt = Date.now(); }
 				let w = st.wireless;
-				let aps = { ifnames: st.aps || [], bands: {} };
+				let aps = { ifnames: st.aps || [], bands: st.apsBands || {} };
 				if (needs.wireless) {
 					w = r[2] && typeof r[2] === 'object' ? r[2] : null;
 					st.wireless = w || (r[2] == null ? null : {});
 					st.noRadio = st.wireless ? !Object.keys(st.wireless).length : !urls.wireless;
 					st.fetched.wireless = true;
 					aps = apInterfaces(w);
+					st.apsBands = aps.bands;
 				}
 
 				let stations = null;
@@ -4510,19 +4565,9 @@
 				}
 
 				if (needs.leases || needs.neighbors) {
-					const leases = r[1] && Array.isArray(r[1].dhcp_leases) ? r[1].dhcp_leases : null;
-					const arp = r[3] != null ? C.parseArp(r[3], C.lanDevices(st.ifs), st.ifs) : null;
-					const gwEntry = (arp && arp.find((n) => n.gateway)) ||
-						(r[3] != null ? C.parseArp(r[3], null, st.ifs).find((n) => n.gateway) : null);
-					const gwMac = gwEntry ? gwEntry.mac : null;
-					st.gwMac = curNeeds.topologyBackend ? gwMac : null;
-					const fdbPorts = (curNeeds.topologyBackend && C.topologyModel && Array.isArray(st.fdb) && !st.fdbCrowded)
-						? C.topologyModel.resolveFdbPorts({ fdb: st.fdb, crowded: st.fdbCrowded, devs: st.allDevs, ifs: st.ifs, wireless: st.wireless, switches: st.fdbSwitches, routes: st.routes, gwMac: gwMac })
-						: [];
-					st.devices = (leases || arp || stations || fdbPorts.length) ? C.mergeDevices({
-						leases: leases, leases6: r[1] && r[1].dhcp6_leases, stations: stations, arp: arp, fdbPorts: fdbPorts, hints: st.hints, bands: aps.bands
-					}) : null;
-					st.wifiCount = (st.devices && Array.isArray(stations)) ? st.devices.filter((d) => d.wifi).length : null;
+					st.rawLeases = needs.leases ? r[1] : st.rawLeases;
+					st.rawNeighbors = needs.neighbors ? r[3] : st.rawNeighbors;
+					recomputeDevices();
 					st.fetched.devices = true;
 					paintClients();
 				}
@@ -4636,7 +4681,12 @@
 				}
 
 				if (wantAllDevs && allDevs && !document.hidden && gen === st.topoRateGen && computeNeeds(activeLayout).allDevices) {
+					const hadAllDevs = !!st.allDevs;
 					st.allDevs = allDevs;
+					if (!hadAllDevs && st.fetched.devices && Array.isArray(st.fdb) && !st.fdbCrowded) {
+						recomputeDevices();
+						paintClients();
+					}
 					if (C.topologyModel) {
 						const prevDevs = st.topoPrevDevs;
 						const upd = C.topologyModel.updateRates(prevDevs, allDevs, allDevsAt || Date.now());
@@ -5192,6 +5242,7 @@
 				loop(fast, 2000);
 				setTimeout(() => loop(slow, 10000), 10000);
 			});
+			loop(pollTopologyBackend, 10000);
 			loop(mid, 5000);
 			if (typeof P.deviceTraffic === 'function') loop(readDeviceRates, 5000);
 

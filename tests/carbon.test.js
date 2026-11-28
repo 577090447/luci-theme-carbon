@@ -1855,3 +1855,158 @@ test('Dashboard.mount passes unfiltered ARP gwMac to topologyModel.build() for b
 	const linkMeta = dash.querySelector('.cb-topo-link-meta').textContent;
 	assert.equal(linkMeta, 'wan2 · 2.5G FD', `bridged WAN gateway MAC resolves wan2 dev and speed (got: ${linkMeta})`);
 });
+
+test('Dashboard.mount decouples slow topologyWired RPC from overview loading, devices, CPU and traffic polling', async () => {
+	const env = createDashboardEnv({ withTopology: true });
+	const host = env.document.createElement('div');
+	env.body.appendChild(host);
+	let resolveWired = null;
+	let cpuCalls = 0, allDevCalls = 0, wiredCalls = 0;
+	let rxWan = 100000, txWan = 50000;
+	let failNextWired = false;
+	const P = {
+		board: () => Promise.resolve({ hostname: 'FastOverview', model: 'Router' }),
+		info: () => Promise.resolve({ uptime: 600, load: [6553, 6553, 6553], memory: { total: 1000, free: 500 } }),
+		cpuStat: () => { cpuCalls++; return Promise.resolve('cpu  10 0 10 80 0 0 0 0\ncpu0 10 0 10 80 0 0 0 0'); },
+		interfaces: () => Promise.resolve([
+			{ interface: 'wan', up: true, proto: 'dhcp', device: 'eth1', l3_device: 'eth1', 'ipv4-address': [{ address: '203.0.113.5', mask: 24 }], route: [{ target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1' }] },
+			{ interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }] }
+		]),
+		allDevices: () => {
+			allDevCalls++;
+			return Promise.resolve({
+				eth1: { up: true, carrier: true, speed: '1000F', statistics: { rx_bytes: rxWan, tx_bytes: txWan } },
+				'br-lan': { up: true, type: 'bridge', 'bridge-members': ['lan1'] },
+				lan1: { up: true, devtype: 'dsa', carrier: true, speed: '1000F', statistics: { rx_bytes: 0, tx_bytes: 0 } }
+			});
+		},
+		topologyWired: () => {
+			wiredCalls++;
+			if (wiredCalls === 1) return new Promise((resolve) => { resolveWired = resolve; });
+			if (failNextWired) return Promise.reject(new Error('Request timed out'));
+			return Promise.resolve({
+				hosts: [{ mac: 'e4:c7:67:12:7d:c4', port: 'lan1', bridge: 'br-lan', seen: 1 }],
+				crowded: false
+			});
+		},
+		topologyRoutes: () => Promise.resolve({ routes: [{ family: 4, dev: 'eth1', metric: 0 }] }),
+		leases: () => Promise.resolve({
+			dhcp_leases: [{ hostname: 'Desktop', ipaddr: '192.168.1.10', macaddr: 'e4:c7:67:12:7d:c4', expires: 3600 }]
+		}),
+		wireless: () => Promise.resolve({}),
+		neighbors: () => Promise.resolve('')
+	};
+
+	const dash = env.C.Dashboard.mount(host, P, {
+		dashboardAttr: 'hero=0;topology=1;sections=topology monitor details;monitor=traffic:auto resources;tiles=none;details=clients'
+	});
+	await env.flush();
+
+	// While topologyWired is STILL hanging: clients rendered, CPU + traffic fast() already started, topology shows degraded aggregate mode
+	assert.equal(typeof resolveWired, 'function', 'initial topologyWired is still pending');
+	assert.equal(dash.querySelector('.cb-clients .cb-count').textContent, '1', 'discovered devices render immediately without waiting for topologyWired');
+	assert.ok(cpuCalls >= 1, 'CPU polling starts immediately without waiting for topologyWired');
+	assert.ok(dash.querySelector('.cb-topology'), 'topology renders immediately in degraded mode');
+	assert.equal(dash.querySelectorAll('.cb-topo-wired .cb-topo-row').length, 0, 'degraded aggregate mode before FDB arrives');
+
+	// Advance 2s (and another 2s) while topologyWired still hangs -> fast() keeps ticking live traffic & CPU
+	const cpuBefore = cpuCalls, devBefore = allDevCalls;
+	rxWan += 200000;
+	txWan += 100000;
+	await env.advance(2000);
+	assert.ok(cpuCalls > cpuBefore, 'CPU polling continues ticking while topologyWired hangs');
+	assert.ok(allDevCalls > devBefore, 'traffic allDevices polling continues ticking while topologyWired hangs');
+	assert.match(dash.querySelector('.cb-topo-dn').textContent, /KB\/s/, 'topology live uplink rates work while FDB is still pending');
+
+	rxWan += 200000;
+	txWan += 100000;
+	await env.advance(2000);
+	assert.match(dash.querySelector('.cb-topo-dn').textContent, /KB\/s/, 'subsequent 2s ticks keep updating live rates while FDB hangs');
+
+	// Release slow topologyWired -> topology upgrades smoothly to per-port mode and port filter works
+	resolveWired({
+		hosts: [{ mac: 'e4:c7:67:12:7d:c4', port: 'lan1', bridge: 'br-lan', seen: 2 }],
+		crowded: false
+	});
+	await env.flush();
+	assert.equal(dash.querySelectorAll('.cb-topo-wired .cb-topo-row').length, 1, 'per-port wired row appears once topologyWired resolves');
+	dash.querySelector('.cb-topo-wired .cb-topo-row').click();
+	assert.equal(dash.querySelector('.cb-clients .cb-count').textContent, '1 / 1', 'port filter works after late FDB merge');
+
+	// Transient timeout on subsequent poll degrades cleanly back to aggregate mode without breaking clients, then recovers on next 10s poll
+	failNextWired = true;
+	await env.advance(10000);
+	assert.equal(wiredCalls, 2);
+	assert.equal(dash.querySelectorAll('.cb-topo-wired .cb-topo-row').length, 0, 'transient failure degrades topology to aggregate mode');
+	dash.querySelector('.cb-filter-chip').click();
+	assert.equal(dash.querySelector('.cb-clients .cb-count').textContent, '1', 'clients remain intact after transient topology failure');
+
+	failNextWired = false;
+	await env.advance(10000);
+	assert.equal(wiredCalls, 3, 'transient failure retries on next 10s poll without 60s backoff');
+	assert.equal(dash.querySelectorAll('.cb-topo-wired .cb-topo-row').length, 1, 'per-port wired mode recovers after transient failure');
+});
+
+test('Dashboard.mount matches primary bridged WAN gateway by nexthop/device when backup gateway appears first in ARP', async () => {
+	const env = createDashboardEnv({ withTopology: true });
+	const host = env.document.createElement('div');
+	env.body.appendChild(host);
+	const P = {
+		board: () => Promise.resolve({ hostname: 'MultiWanBridge', model: 'Router' }),
+		interfaces: () => Promise.resolve([
+			{
+				interface: 'wan', up: true, proto: 'dhcp', device: 'br-wan', l3_device: 'br-wan', metric: 10,
+				'ipv4-address': [{ address: '203.0.113.20', mask: 24 }],
+				route: [{ target: '0.0.0.0', mask: 0, nexthop: '203.0.113.1', metric: 10 }]
+			},
+			{
+				interface: 'wan2', up: true, proto: 'dhcp', device: 'eth2', l3_device: 'eth2', metric: 20,
+				'ipv4-address': [{ address: '198.51.100.20', mask: 24 }],
+				route: [{ target: '0.0.0.0', mask: 0, nexthop: '198.51.100.1', metric: 20 }]
+			},
+			{
+				interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan',
+				'ipv4-address': [{ address: '192.168.1.1', mask: 24 }]
+			}
+		]),
+		allDevices: () => Promise.resolve({
+			'br-wan': { up: true, type: 'bridge', 'bridge-members': ['wan1', 'wan2'] },
+			wan1: { up: true, devtype: 'dsa', carrier: true, speed: '1000F' },
+			wan2: { up: true, devtype: 'dsa', carrier: true, speed: '2500F' },
+			eth2: { up: true, devtype: 'ethernet', carrier: true, speed: '1000F' },
+			'br-lan': { up: true, type: 'bridge', 'bridge-members': ['lan1'] },
+			lan1: { up: true, devtype: 'dsa', carrier: true, speed: '1000F' }
+		}),
+		topologyWired: () => Promise.resolve({
+			hosts: [
+				{ mac: 'aa:aa:aa:aa:aa:01', port: 'wan2', bridge: 'br-wan', seen: 1 },
+				{ mac: 'cc:cc:cc:cc:cc:03', port: 'wan2', bridge: 'br-wan', seen: 2 },
+				{ mac: 'e4:c7:67:12:7d:01', port: 'lan1', bridge: 'br-lan', seen: 2 }
+			],
+			crowded: false
+		}),
+		topologyRoutes: () => Promise.resolve({ routes: [{ family: 4, dev: 'br-wan', metric: 10 }] }),
+		leases: () => Promise.resolve({
+			dhcp_leases: [{ hostname: 'Desktop', ipaddr: '192.168.1.10', macaddr: 'e4:c7:67:12:7d:01', expires: 3600 }]
+		}),
+		wireless: () => Promise.resolve({}),
+		// Backup gateway (198.51.100.1 on eth2) appears BEFORE primary gateway (203.0.113.1 on br-wan)
+		neighbors: () => Promise.resolve(
+			'IP address HW type Flags HW address Mask Device\n' +
+			'198.51.100.1 0x1 0x2 bb:bb:bb:bb:bb:02 * eth2\n' +
+			'203.0.113.1 0x1 0x2 aa:aa:aa:aa:aa:01 * br-wan\n' +
+			'192.168.1.10 0x1 0x2 e4:c7:67:12:7d:01 * br-lan\n'
+		)
+	};
+
+	const dash = env.C.Dashboard.mount(host, P, {
+		dashboardAttr: 'hero=0;topology=1;sections=topology details;monitor=none;tiles=none;details=clients'
+	});
+	await env.flush();
+
+	assert.equal(dash.querySelector('.cb-topo-link-meta').textContent, 'wan2 · 2.5G FD', 'primary bridged WAN resolves wan2 despite backup gateway appearing first in ARP');
+	assert.equal(dash.querySelector('.cb-clients .cb-count').textContent, '1', 'neither primary gateway nor upstream host on wan2 leaks into local clients');
+	assert.equal(dash.querySelector('.cb-topo-count').textContent, '1');
+	const portNames = dash.querySelectorAll('.cb-topo-wired .cb-topo-row-name').map((el) => el.textContent);
+	assert.deepEqual(portNames, ['lan1'], 'only local LAN port lan1 appears in wired branch');
+});

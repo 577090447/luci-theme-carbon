@@ -50,6 +50,7 @@ msgid "%s left"
 msgstr "剩餘 %s"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/carbon/topology.js
 msgid "+%d more"
 msgstr "還有 %d 個"
 

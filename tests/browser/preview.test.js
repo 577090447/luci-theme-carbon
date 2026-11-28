@@ -2395,3 +2395,34 @@ test('network topology gracefully degrades when FDB backend is unavailable and f
 		assert.deepEqual(errors, []);
 	} finally { await context.close(); }
 });
+
+test('slow topologyWired RPC does not block overview clients, CPU or traffic rendering', async () => {
+	const mock = fs.readFileSync(path.join(ROOT, 'preview', 'mock.js'), 'utf8');
+	const { page, context, errors } = await open('/src/preview/index.html?lang=en', {
+		width: 1280, height: 900,
+		beforeGoto: (p) => p.route('**/preview/mock.js', (route) => route.fulfill({
+			contentType: 'text/javascript',
+			body: mock + '\n(() => {\n' +
+				'const orig = window.CarbonPreview.provider.topologyWired;\n' +
+				'window.__releaseWired = null;\n' +
+				'window.CarbonPreview.provider.topologyWired = () => new Promise((resolve) => {\n' +
+				'  window.__releaseWired = () => orig().then(resolve);\n' +
+				'});\n' +
+				'})();'
+		}))
+	});
+	try {
+		await dashboardReady(page);
+		await page.waitForSelector('.cb-topology .cb-topo-port-pill');
+		assert.equal(await page.textContent('.cb-clients .cb-count'), '17', 'clients load immediately while topologyWired is still pending');
+		assert.equal(await page.locator('.cb-topology .cb-topo-wired .cb-topo-row').count(), 0, 'topology starts in degraded aggregate mode');
+		await page.waitForFunction(() =>
+			/\d/.test(document.querySelector('.cb-resources .cb-ring .cb-ring-center b')?.textContent || '') &&
+			/↓/.test(document.querySelector('.cb-traffic .cb-totals')?.textContent || '')
+		);
+		await page.evaluate(() => window.__releaseWired && window.__releaseWired());
+		await page.waitForSelector('.cb-topology .cb-topo-wired .cb-topo-row');
+		assert.equal(await page.locator('.cb-topology .cb-topo-wired .cb-topo-row', { hasText: 'lan1' }).count(), 1, 'per-port wired mode upgrades once topologyWired resolves');
+		assert.deepEqual(errors, []);
+	} finally { await context.close(); }
+});

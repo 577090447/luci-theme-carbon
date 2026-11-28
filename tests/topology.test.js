@@ -1099,32 +1099,64 @@ test('topologyModel recognizes non-wan-named router uplinks (PPPoE isp / DHCP fi
 	assert.equal(fiberModel.uplinks[0].nat, 'private');
 });
 
-test('topologyModel caps uplinks at MAX_LINES, reports overflowUplinks, and excludes excess uplinks from networks', () => {
+test('topologyModel caps uplinks at MAX_LINES (1 primary + 4 secondary), reports overflowUplinks, and excludes excess uplinks from networks', () => {
 	const C = loadAll();
 	const M = C.topologyModel;
+	assert.equal(M.MAX_LINES, 5, 'MAX_LINES allows 1 primary + 4 secondary uplinks');
 
-	const devs = {
-		'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1'] },
-		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' }
+	const buildMultiWan = (count) => {
+		const devs = {
+			'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1'] },
+			lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' }
+		};
+		const ifs = [
+			{ interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], route: [] }
+		];
+		for (let k = 1; k <= count; k++) {
+			const dev = 'eth' + k;
+			devs[dev] = { devtype: 'ethernet', up: true, carrier: true, speed: '1000F', 'link-supported': ['1000baseT-F'] };
+			ifs.push({
+				interface: k === 1 ? 'wan' : 'wan' + k,
+				up: true, proto: 'dhcp', device: dev, l3_device: dev, metric: k * 10,
+				'ipv4-address': [{ address: `203.0.113.${k}`, mask: 24 }],
+				route: [{ target: '0.0.0.0', mask: 0, nexthop: '203.0.113.254' }]
+			});
+		}
+		return M.build({ ifs, devs });
 	};
-	const ifs = [
-		{ interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], route: [] }
-	];
-	for (let k = 1; k <= 6; k++) {
-		const dev = 'eth' + k;
-		devs[dev] = { devtype: 'ethernet', up: true, carrier: true, speed: '1000F', 'link-supported': ['1000baseT-F'] };
-		ifs.push({
-			interface: k === 1 ? 'wan' : 'wan' + k,
-			up: true, proto: 'dhcp', device: dev, l3_device: dev, metric: k * 10,
-			'ipv4-address': [{ address: `203.0.113.${k}`, mask: 24 }],
-			route: [{ target: '0.0.0.0', mask: 0, nexthop: '203.0.113.254' }]
-		});
-	}
 
-	const model = plain(M.build({ ifs, devs }));
-	assert.equal(model.uplinks.length, M.MAX_LINES);
-	assert.equal(model.overflowUplinks, 2);
-	assert.deepEqual(model.networks.map((n) => n.name), ['lan'], 'excess uplinks beyond MAX_LINES do not leak into networks');
+	// Exact boundary: 5 active WANs -> 1 primary + 4 secondary, zero overflow
+	const m5 = plain(buildMultiWan(5));
+	assert.equal(m5.uplinks.length, 5);
+	assert.equal(m5.overflowUplinks, 0);
+	assert.deepEqual(m5.uplinks.map((u) => u.iface), ['wan', 'wan2', 'wan3', 'wan4', 'wan5']);
+
+	// Overflow: 7 active WANs -> capped at 5 with overflowUplinks = 2 and zero leak into networks
+	const m7 = plain(buildMultiWan(7));
+	assert.equal(m7.uplinks.length, 5);
+	assert.equal(m7.overflowUplinks, 2);
+	assert.deepEqual(m7.networks.map((n) => n.name), ['lan'], 'excess uplinks beyond MAX_LINES do not leak into networks');
+
+	// TopologyPanel renders all 4 secondary cards at 5 WANs, surfaces overflowUplinks button at 6/7 WANs, and tracks overflowUplinks in structKey
+	const env = createEnv();
+	const navs = [];
+	const panel = new env.C.TopologyPanel({ onNavigate: (k) => navs.push(k) });
+	env.document.body.appendChild(panel.el);
+	const m6 = buildMultiWan(6);
+	assert.notEqual(env.C.TopologyPanel.structKey(m5), env.C.TopologyPanel.structKey(m6), 'overflowUplinks 0 -> 1 changes structKey');
+	assert.notEqual(env.C.TopologyPanel.structKey(m6), env.C.TopologyPanel.structKey(m7), 'overflowUplinks 1 -> 2 changes structKey');
+
+	panel.render(m5);
+	assert.equal(panel.nodes.extra.length, 4, '5 active WANs render 1 primary + 4 secondary cards');
+	assert.equal(panel.nodes.extraMore, undefined, 'no overflow indicator when exactly 5 WANs');
+
+	panel.render(m7);
+	assert.equal(panel.nodes.extra.length, 4, '7 active WANs still render 4 secondary cards');
+	assert.ok(panel.nodes.extraMore, 'overflow indicator button is rendered for excess uplinks');
+	assert.equal(panel.nodes.extraMore.textContent, '+2 more');
+	panel.nodes.extraMore.click();
+	assert.deepEqual(navs, ['network'], 'clicking overflow uplink button navigates to network interfaces');
+	panel.destroy();
 });
 
 test('topologyModel excludes roamed Wi-Fi clients with stale wired FDB entries and resists malformed/prototype-key inputs', () => {
@@ -2308,4 +2340,116 @@ test('TopologyPanel displays upstream gateway IP in AP/side-router mode and excl
 	assert.equal(panel.nodes.linkMeta.textContent, 'eth0');
 	assert.equal(panel.nodes.wiredPorts.length, 0);
 	panel.destroy();
+});
+
+test('no default route suppresses uplink rate, displays No default route, and keeps main wire static', () => {
+	const env = createEnv({ hasResizeObserver: true });
+	const { C, document, animations } = env;
+	const M = C.topologyModel;
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+
+	// LAN-only router with empty route: [] and active traffic on br-lan
+	const devs = {
+		'br-lan': { type: 'bridge', up: true, carrier: true, speed: '1000F', 'bridge-members': ['lan1'] },
+		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' }
+	};
+	const ifs = [
+		{ interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan', 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], route: [] }
+	];
+	const devRates = new Map([
+		['br-lan', { rx: 500000, tx: 250000 }],
+		['lan1', { rx: 100000, tx: 400000 }]
+	]);
+
+	const model = M.build({ board: { hostname: 'LanOnly' }, info: { uptime: 120 }, ifs, devs, devRates });
+	assert.equal(model.router.online, false);
+	assert.equal(model.uplinks[0].defaultRoute, false);
+	assert.equal(model.uplinks[0].rate, null, 'fallback uplink without default route must not inherit br-lan rate');
+
+	panel.render(model);
+	assert.equal(panel.nodes.gw.classList.contains('is-off'), true);
+	assert.equal(panel.nodes.gwKicker.textContent, 'Internet');
+	assert.equal(panel.nodes.gwTitle.textContent, 'No default route', 'LAN IP must not be shown as Internet address');
+	assert.equal(panel.nodes.gwSub.textContent, '—');
+	assert.equal(panel.nodes.dnVal.textContent, '↓ —');
+	assert.equal(panel.nodes.upVal.textContent, '↑ —');
+	assert.equal(panel.nodes.linkMeta.textContent, '—');
+	assert.equal(panel.nodes.rtIp.textContent, '192.168.1.1');
+	assert.equal(panel.wireList()[0].bps, 0, 'main wire bps stays 0 without default route');
+
+	// Verify drawWires keeps main wire static even if a synthetic model has defaultRoute: false + rate
+	const synthetic = plain(model);
+	synthetic.uplinks[0].rate = { down: 500000, up: 250000 };
+	panel.render(synthetic);
+	panel.stage._rect = { left: 0, top: 0, width: 800, height: 240 };
+	panel.nodes.gw._rect = { left: 0, top: 40, width: 180, height: 80 };
+	panel.nodes.router._rect = { left: 300, top: 40, width: 200, height: 80 };
+	panel.nodes.wired._rect = { left: 580, top: 40, width: 200, height: 80 };
+	env.flushRaf();
+
+	assert.equal(panel.nodes.dnVal.textContent, '↓ —', 'renderer guards link rate by up && defaultRoute');
+	assert.equal(panel.nodes.upVal.textContent, '↑ —');
+	assert.equal(panel.wireMap.gw.anims.length, 0, 'main wire creates zero flow dot animations when defaultRoute is false');
+	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), false);
+	assert.ok(animations.length > 0 && panel.wireMap.w.anims.length > 0, 'downstream wired link still animates normally');
+	panel.destroy();
+});
+
+test('topologyModel matches per-uplink gateway by default-route nexthop and device regardless of ARP order', () => {
+	const C = loadAll();
+	const M = C.topologyModel;
+
+	const devs = {
+		'br-wan': { type: 'bridge', up: true, 'bridge-members': ['wan1', 'wan2'] },
+		wan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		wan2: { devtype: 'dsa', up: true, carrier: true, speed: '2500F' },
+		'br-wan2': { type: 'bridge', up: true, 'bridge-members': ['wan3', 'wan4'] },
+		wan3: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		wan4: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' },
+		'br-lan': { type: 'bridge', up: true, 'bridge-members': ['lan1'] },
+		lan1: { devtype: 'dsa', up: true, carrier: true, speed: '1000F' }
+	};
+	const ifs = [
+		{
+			interface: 'wan', up: true, proto: 'dhcp', device: 'br-wan', l3_device: 'br-wan', metric: 10,
+			'ipv4-address': [{ address: '203.0.113.20', mask: 24 }],
+			route: [{ target: '0.0.0.0', mask: 0, nexthop: '192.168.100.1', metric: 10 }]
+		},
+		{
+			interface: 'wan2', up: true, proto: 'dhcp', device: 'br-wan2', l3_device: 'br-wan2', metric: 20,
+			'ipv4-address': [{ address: '198.51.100.20', mask: 24 }],
+			route: [{ target: '0.0.0.0', mask: 0, nexthop: '192.168.100.1', metric: 20 }]
+		},
+		{
+			interface: 'lan', up: true, proto: 'static', device: 'br-lan', l3_device: 'br-lan',
+			'ipv4-address': [{ address: '192.168.1.1', mask: 24 }], route: []
+		}
+	];
+	// Backup WAN gateway appears FIRST and shares the same modem IP 192.168.100.1 on a different bridge device
+	const gateways = [
+		{ ip: '192.168.100.1', dev: 'br-wan2', mac: 'bb:bb:bb:bb:bb:02' },
+		{ ip: '192.168.100.1', dev: 'br-wan', mac: 'aa:aa:aa:aa:aa:01' }
+	];
+	const fdb = [
+		{ mac: 'aa:aa:aa:aa:aa:01', port: 'wan2', bridge: 'br-wan', seen: 1 },
+		{ mac: 'cc:cc:cc:cc:cc:03', port: 'wan2', bridge: 'br-wan', seen: 2 },
+		{ mac: 'bb:bb:bb:bb:bb:02', port: 'wan4', bridge: 'br-wan2', seen: 1 },
+		{ mac: 'ee:ee:ee:ee:ee:05', port: 'wan4', bridge: 'br-wan2', seen: 2 },
+		{ mac: 'dd:dd:dd:dd:dd:04', port: 'lan1', bridge: 'br-lan', seen: 2 }
+	];
+
+	const fdbPorts = plain(M.resolveFdbPorts({ fdb, devs, ifs, gateways }));
+	assert.deepEqual(fdbPorts, [{ mac: 'dd:dd:dd:dd:dd:04', port: 'lan1' }], 'both gateways and upstream hosts on primary and backup WAN bridges are excluded');
+
+	const model = plain(M.build({
+		board: { hostname: 'DualBridgedWan' },
+		info: { uptime: 600 },
+		ifs, devs, fdb, crowded: false, gateways,
+		devices: [{ macaddr: 'dd:dd:dd:dd:dd:04', hostname: 'Desktop', ipaddr: '192.168.1.10', wifi: null, gateway: false, port: 'lan1' }]
+	}));
+	assert.equal(model.uplinks[0].port, 'wan2', 'primary WAN matches its own (dev, nexthop) gateway despite backup appearing first');
+	assert.equal(model.uplinks[0].speed.mbps, 2500);
+	assert.equal(model.uplinks[1].port, 'wan4', 'secondary bridged WAN also resolves its own physical port');
+	assert.deepEqual(model.wired.ports.map((p) => p.port), ['lan1']);
 });

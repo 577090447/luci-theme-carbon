@@ -19,7 +19,7 @@
 	const IPV6_OVER = /^(6in4|6rd|6to4)$/;
 	const VLAN_DEV = /^(.+)\.\d{1,4}$/;
 	const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
-	const MAX_LINES = 4;
+	const MAX_LINES = 5;
 	const MAX_WIRED_PORTS = 8;
 	const MAX_NETWORKS = 6;
 	const MAX_BYTES_PER_SEC = 50e9;
@@ -141,10 +141,25 @@
 		return tbl == null || tbl === '' || tbl === 'main' || tbl === 254 || tbl === '254';
 	}
 
-	function defRoute(i) {
-		return arr(i.route)
+	function defaultRoutes(i) {
+		return arr(i && i.route)
 			.filter((r) => r && (r.mask === 0 || r.mask === '0') && (r.target === '0.0.0.0' || r.target === '::') && mainTable(i, r))
-			.sort((a, b) => (a.target === '::') - (b.target === '::') || routeMetric(i, a) - routeMetric(i, b))[0] || null;
+			.sort((a, b) => (a.target === '::') - (b.target === '::') || routeMetric(i, a) - routeMetric(i, b));
+	}
+
+	function defRoute(i) {
+		return defaultRoutes(i)[0] || null;
+	}
+
+	function normalizeGateways(list) {
+		return arr(list).map((e) => {
+			if (!e || typeof e !== 'object') return null;
+			const mac = normMac(e.mac || e.macaddr);
+			if (!mac) return null;
+			const ip = typeof e.ip === 'string' && e.ip ? e.ip : (typeof e.ipaddr === 'string' && e.ipaddr ? e.ipaddr : null);
+			const dev = typeof e.dev === 'string' && e.dev ? e.dev : null;
+			return { ip, dev, mac };
+		}).filter(Boolean);
 	}
 
 	const wanRank = (i) => (/^wan$/.test(i.interface) ? 0 : /^wan6$/.test(i.interface) ? 1 : /wan/i.test(i.interface) ? 2 : WAN_PROTO.test(i.proto || '') ? 3 : 4);
@@ -361,9 +376,10 @@
 		return set;
 	}
 
-	function resolveUplinks(ifs, devs, wlNames, kernel, fdb, gwMac, bhNames) {
+	function resolveUplinks(ifs, devs, wlNames, kernel, fdb, gwMac, bhNames, gateways) {
 		devs = obj(devs);
 		gwMac = normMac(gwMac);
+		const gwList = normalizeGateways(gateways);
 		const { groups, ranked } = groupLines(ifs, devs, kernel);
 		const skipIfaces = new Set();
 		const skipDevs = new Set();
@@ -393,13 +409,38 @@
 			return { uplinks: allUplinks, allUplinks, overflowUplinks: 0, skipIfaces, skipDevs };
 		}
 
-		const gwVia = (l3) => {
-			if (!gwMac || !Array.isArray(fdb)) return null;
+		const matchGwMac = (g, idx) => {
+			const hops = [];
+			arr(g && g.members).forEach((i) => {
+				if (!i) return;
+				const ifDevs = [i.l3_device, i.device].filter((d) => typeof d === 'string' && d);
+				defaultRoutes(i).forEach((r) => {
+					const hop = r && r.nexthop && r.nexthop !== '0.0.0.0' && r.nexthop !== '::' ? r.nexthop : null;
+					if (hop) hops.push({ hop, ifDevs });
+				});
+			});
+			if (gwList.length && hops.length) {
+				for (let k = 0; k < hops.length; k++) {
+					const { hop, ifDevs } = hops[k];
+					const exact = gwList.find((e) => e.ip === hop && e.dev && ifDevs.indexOf(e.dev) >= 0);
+					if (exact) return exact.mac;
+				}
+				for (let k = 0; k < hops.length; k++) {
+					const { hop } = hops[k];
+					const byIp = gwList.find((e) => e.ip === hop && !e.dev);
+					if (byIp) return byIp.mac;
+				}
+			}
+			return idx === 0 ? gwMac : null;
+		};
+
+		const gwVia = (l3, mac) => {
+			if (!mac || !Array.isArray(fdb)) return null;
 			const vm = VLAN_DEV.exec(l3 || '');
 			const br = vm ? vm[1] : l3;
 			let best = null;
 			fdb.forEach((h) => {
-				if (!h || normMac(h.mac) !== gwMac || h.bridge !== br) return;
+				if (!h || normMac(h.mac) !== mac || h.bridge !== br) return;
 				if (typeof h.port !== 'string' || !h.port) return;
 				if (isWirelessDev(h.port, getOwn(devs, h.port), wlNames) && !isWirelessBackhaul(h.port, bhNames)) return;
 				const seen = finite(h.seen) && h.seen >= 0 ? h.seen : Infinity;
@@ -410,7 +451,7 @@
 
 		const allUplinks = ownConduits(groups.map((g, idx) => {
 			const l3 = g.r.i.l3_device || g.r.i.device;
-			const x = absorbLine(buildLine(g.r.i, devs, wlNames, idx === 0 ? gwVia(l3) : null, ifs), g);
+			const x = absorbLine(buildLine(g.r.i, devs, wlNames, gwVia(l3, matchGwMac(g, idx)), ifs), g);
 			if (idx === 0 && g.tunnel && g.tunnel.i) {
 				const ti = g.tunnel.i;
 				x.tunnel = {
@@ -451,14 +492,24 @@
 		const bhNames = backhaulWirelessNamesFrom(opts.wireless);
 		const ownMacs = opts.ownMacs || collectOwnMacs(devs, opts.wireless);
 		const gwMac = normMac(opts.gwMac);
+		const gwList = normalizeGateways(opts.gateways);
+		const gwMacs = new Set();
+		if (gwMac) gwMacs.add(gwMac);
+		gwList.forEach((e) => gwMacs.add(e.mac));
+		arr(opts.devices).forEach((d) => {
+			if (d && d.gateway) {
+				const m = normMac(d.macaddr);
+				if (m) gwMacs.add(m);
+			}
+		});
 		const uplinks = Array.isArray(opts.uplinks)
 			? opts.uplinks
-			: resolveUplinks(opts.ifs, devs, wlNames, opts.routes || null, opts.fdb, gwMac, bhNames).allUplinks;
+			: resolveUplinks(opts.ifs, devs, wlNames, opts.routes || null, opts.fdb, gwMac, bhNames, gwList).allUplinks;
 		const uplinkPorts = uplinkPortSet(uplinks);
 		const byMac = new Map();
 		opts.fdb.forEach((h) => {
 			const mac = h && normMac(h.mac);
-			if (!mac || ownMacs.has(mac) || mac === gwMac) return;
+			if (!mac || ownMacs.has(mac) || gwMacs.has(mac)) return;
 			if (!h.port || typeof h.port !== 'string') return;
 			const seen = finite(h.seen) && h.seen >= 0 ? h.seen : null;
 			const prev = byMac.get(mac);
@@ -622,13 +673,13 @@
 	}
 
 	function buildWired(opts) {
-		const { devices, fdb, crowded, fdbAvailable, devs, ifs, wireless, switches, wlNames, ownMacs, allUplinks, gwMac, devRates } = opts;
+		const { devices, fdb, crowded, fdbAvailable, devs, ifs, wireless, switches, wlNames, ownMacs, allUplinks, gwMac, gateways, devRates } = opts;
 		const uplinkPorts = uplinkPortSet(allUplinks);
 		const wiredDevices = devices ? devices.filter((d) => d && !d.wifi && !d.gateway && !ownMacs.has(normMac(d.macaddr))) : null;
 		const portGroups = new Map();
 		if (fdbAvailable && wiredDevices) {
 			const fdbByMac = new Map(
-				resolveFdbPorts({ fdb, crowded, devs, ifs, wireless, switches, ownMacs, uplinks: allUplinks, gwMac })
+				resolveFdbPorts({ fdb, crowded, devs, ifs, wireless, switches, ownMacs, uplinks: allUplinks, gwMac, gateways, devices })
 					.map((x) => [x.mac, x.port])
 			);
 			wiredDevices.forEach((d) => {
@@ -712,7 +763,11 @@
 		const wlNames = wirelessNamesFrom(wireless);
 		const bhNames = backhaulWirelessNamesFrom(wireless);
 		const ownMacs = collectOwnMacs(devs, wireless);
-		const gwDev = devices ? devices.find((d) => d && d.gateway) : null;
+		const hasGateways = Array.isArray(input.gateways);
+		const gateways = hasGateways
+			? input.gateways
+			: (devices ? devices.filter((d) => d && d.gateway).map((d) => ({ ip: d.ipaddr || null, mac: d.macaddr, dev: null })) : null);
+		const gwDev = !hasGateways && devices ? devices.find((d) => d && d.gateway) : null;
 		const gwMac = normMac(input.gwMac) || (gwDev ? normMac(gwDev.macaddr) : null);
 		const fdbAvailable = Array.isArray(input.fdb) && !input.crowded;
 
@@ -721,10 +776,12 @@
 			Array.isArray(input.routes) ? input.routes : null,
 			fdbAvailable ? input.fdb : null,
 			gwMac,
-			bhNames
+			bhNames,
+			gateways
 		);
 		const { uplinks, allUplinks, overflowUplinks, skipIfaces, skipDevs } = resolved;
 		uplinks.forEach((u) => {
+			if (!u.up || !u.defaultRoute) return;
 			const r = (u.statsDev && devRates.get(u.statsDev)) || (u.dev && devRates.get(u.dev)) || (u.l3dev && devRates.get(u.l3dev)) || null;
 			if (r) u.rate = { down: r.rx, up: r.tx };
 			if (u.tunnel) {
@@ -758,7 +815,7 @@
 		const radios = buildRadios(wireless, stations, devRates);
 		const wired = buildWired({
 			devices, fdb: input.fdb, crowded: input.crowded, fdbAvailable,
-			devs, ifs, wireless, switches, wlNames, ownMacs, allUplinks, gwMac, devRates
+			devs, ifs, wireless, switches, wlNames, ownMacs, allUplinks, gwMac, gateways, devRates
 		});
 		const networks = radios.length ? [] : buildNetworks(ifs, skipIfaces, skipDevs, devRates);
 
@@ -971,6 +1028,7 @@
 		return JSON.stringify([
 			m.mode,
 			arr(m.uplinks).map((u) => u.iface),
+			m.overflowUplinks || 0,
 			arr(m.radios).map((r) => [r.id, arr(r.ssids).map((s) => s.ifname || s.ssid)]),
 			w.mode,
 			w.mode === 'ports' ? arr(w.ports).map((p) => p.port) : arr(w.activePorts).map((p) => p.port),
@@ -1102,7 +1160,7 @@
 		n.gw.addEventListener('click', () => this.onNavigate('network'));
 
 		const upColChildren = [n.gw];
-		if (m.uplinks.length > 1) {
+		if (m.uplinks.length > 1 || m.overflowUplinks > 0) {
 			const extraWrap = h('div', { class: 'cb-topo-extras' });
 			m.uplinks.slice(1).forEach((u) => {
 				const en = {
@@ -1119,6 +1177,12 @@
 				n.extra.push(en);
 				extraWrap.appendChild(en.el);
 			});
+			if (m.overflowUplinks > 0) {
+				const moreWanBtn = h('button', { type: 'button', class: 'cb-topo-node cb-topo-extra cb-topo-extra-more', text: t('+%d more', m.overflowUplinks) });
+				moreWanBtn.addEventListener('click', () => this.onNavigate('network'));
+				n.extraMore = moreWanBtn;
+				extraWrap.appendChild(moreWanBtn);
+			}
 			upColChildren.push(extraWrap);
 		}
 		const colUp = h('div', { class: 'cb-topo-col cb-topo-col-up' }, upColChildren);
@@ -1303,32 +1367,37 @@
 
 		// Primary uplink
 		const main = m.uplinks[0] || null;
+		const mainActive = !!(main && main.up && main.defaultRoute);
 		const multi = m.uplinks.length > 1;
-		n.gw.classList.toggle('is-off', !main || !main.up || !main.defaultRoute);
-		n.gwIco.style.setProperty('--c', main && main.up && main.defaultRoute ? COLORS.green : COLORS.gray);
+		n.gw.classList.toggle('is-off', !mainActive);
+		n.gwIco.style.setProperty('--c', mainActive ? COLORS.green : COLORS.gray);
 		n.gwKicker.textContent = multi && main ? main.iface.toUpperCase() : (m.mode === 'ap' ? t('Upstream gateway') : t('Internet'));
 		n.gwTag.classList.toggle('hidden', !multi);
-		if (multi) n.gwTag.textContent = main && main.tunnel ? t('Via %s', main.tunnel.iface) : t('Default route');
+		if (multi) n.gwTag.textContent = mainActive && main.tunnel ? t('Via %s', main.tunnel.iface) : t('Default route');
 
 		const mainIp = main && main.ipv4[0] ? main.ipv4[0].split('/')[0] : null;
-		n.gwTitle.textContent = m.mode === 'ap'
-			? ((main && main.gateway) || mainIp || (main && main.l3dev) || t('No default route'))
-			: (mainIp || (main && main.gateway) || (main && main.l3dev) || t('No default route'));
+		n.gwTitle.textContent = !mainActive
+			? t('No default route')
+			: (m.mode === 'ap'
+				? (main.gateway || mainIp || main.l3dev || t('No default route'))
+				: (mainIp || main.gateway || main.l3dev || t('No default route')));
 		const protoStr = main && main.proto ? (getOwn(PROTO_LABEL, main.proto) ? t(PROTO_LABEL[main.proto]) : main.proto.toUpperCase()) : '';
 		const natStr = main && main.nat === 'private' ? t('Double NAT') : (main && main.nat === 'shared' ? t('CGNAT') : '');
 		const dnsStr = main && main.dns[0] ? 'DNS ' + main.dns[0] : '';
-		n.gwSub.textContent = [protoStr, natStr || dnsStr].filter(Boolean).join(' · ') || '—';
-		n.gw.title = [
-			main && main.iface ? main.iface.toUpperCase() : '',
-			m.mode === 'ap' ? mainIp : (main && main.gateway ? t('Gateway') + ' ' + main.gateway : ''),
-			main && main.ipv6[0] ? main.ipv6[0] : ''
-		].filter(Boolean).join('\n');
+		n.gwSub.textContent = (mainActive || (main && main.isWan) ? [protoStr, natStr || dnsStr].filter(Boolean).join(' · ') : '') || '—';
+		n.gw.title = mainActive
+			? [
+				main.iface ? main.iface.toUpperCase() : '',
+				m.mode === 'ap' ? mainIp : (main.gateway ? t('Gateway') + ' ' + main.gateway : ''),
+				main.ipv6[0] ? main.ipv6[0] : ''
+			].filter(Boolean).join('\n')
+			: (main && main.isWan && main.iface ? main.iface.toUpperCase() : '');
 
 		// Link capsule
-		n.dnVal.textContent = '↓ ' + fmtRate(main && main.rate ? main.rate.down : null);
-		n.upVal.textContent = '↑ ' + fmtRate(main && main.rate ? main.rate.up : null);
-		n.linkMeta.textContent = main ? [main.dev, C.topologyModel.formatSpeed(main.speed)].filter(Boolean).join(' · ') : '—';
-		const tun = main && main.tunnel;
+		n.dnVal.textContent = '↓ ' + fmtRate(mainActive && main.rate ? main.rate.down : null);
+		n.upVal.textContent = '↑ ' + fmtRate(mainActive && main.rate ? main.rate.up : null);
+		n.linkMeta.textContent = (main && (mainActive || main.isWan) ? [main.dev, C.topologyModel.formatSpeed(main.speed)].filter(Boolean).join(' · ') : '') || '—';
+		const tun = mainActive && main.tunnel ? main.tunnel : null;
 		n.tunnelBadge.classList.toggle('hidden', !tun);
 		if (tun) {
 			n.tunnelText.textContent = [tun.iface, tun.proto ? tun.proto.toUpperCase() : ''].filter(Boolean).join(' · ');
@@ -1342,10 +1411,11 @@
 		n.extra.forEach((en) => {
 			const u = m.uplinks.find((x) => x.iface === en.iface);
 			if (!u) return;
-			en.el.classList.toggle('is-off', u.carrier === false || !u.up);
+			const active = !!(u.up && u.defaultRoute);
+			en.el.classList.toggle('is-off', u.carrier === false || !active);
 			en.kicker.textContent = u.iface.toUpperCase();
 			en.title.textContent = (u.ipv4[0] && u.ipv4[0].split('/')[0]) || u.gateway || u.l3dev || '—';
-			en.sub.textContent = u.rate
+			en.sub.textContent = active && u.rate
 				? (u.rate.down + u.rate.up > 0 ? '↓ ' + fmtRate(u.rate.down) + ' · ↑ ' + fmtRate(u.rate.up) : t('Idle'))
 				: '—';
 		});
@@ -1416,11 +1486,12 @@
 		const n = this.nodes, m = this.model, out = [];
 		if (!n || !m) return out;
 		const main = m.uplinks[0];
-		const mainBps = main && main.rate ? main.rate.down + main.rate.up : 0;
+		const mainActive = !!(main && main.up && main.defaultRoute);
+		const mainBps = mainActive && main.rate ? main.rate.down + main.rate.up : 0;
 		out.push({ key: 'gw', from: n.gw, to: n.router, bps: mainBps, color: COLORS.accent, main: true });
 		n.extra.forEach((en, idx) => {
 			const u = m.uplinks.find((x) => x.iface === en.iface);
-			const bps = u && u.rate ? u.rate.down + u.rate.up : 0;
+			const bps = u && u.up && u.defaultRoute && u.rate ? u.rate.down + u.rate.up : 0;
 			out.push({ key: 'x:' + en.iface, from: en.el, to: n.router, bps, color: COLORS.teal, extraIdx: idx });
 		});
 		n.radios.forEach((rn) => {

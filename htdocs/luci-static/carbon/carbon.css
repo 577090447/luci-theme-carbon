@@ -3653,6 +3653,7 @@ body.cb-dragging * {
 .cb-topo-extra { padding: 9px 12px; }
 .cb-topo-extra .cb-ico { width: 26px; height: 26px; border-radius: 8px; }
 .cb-topo-extra .cb-ico svg { width: 14px; height: 14px; }
+.cb-topo-extra-more { justify-content: center; padding: 7px 12px; color: var(--cb-accent); font-size: 12px; font-weight: 500; }
 
 /* Primary link rate capsule */
 .cb-topo-link {
