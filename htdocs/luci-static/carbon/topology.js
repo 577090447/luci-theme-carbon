@@ -856,6 +856,9 @@
 	const PERIOD = { 1: 1800, 2: 1100, 3: 640 };
 	const BEAM_RATE = { 1: 1, 2: 1.55, 3: 2.35 };
 	const BEAM_CAP_PAD = 4;
+	const FLOW_MIN_BPS = 1024;
+	const FLOW_LOG_MIN = Math.log10(FLOW_MIN_BPS);
+	const FLOW_LOG_SPAN = 5.5;
 	const f1 = (v) => v.toFixed(1);
 
 	function pushQuad(pts, x0, y0, cx, cy, x2, y2) {
@@ -973,18 +976,30 @@
 
 	function beamSpec(len) {
 		const L = finite(len) && len > 0 ? len : 0;
-		const beamLen = Math.round(Math.min(44, Math.max(18, L * 0.28)));
-		const headLen = Math.round(Math.max(8, beamLen * 0.42));
+		const beamLen = Math.round(Math.min(42, Math.max(16, L * 0.28)));
+		const headLen = Math.round(Math.max(7, beamLen * 0.42));
 		const glowLen = Math.round(beamLen * 1.18);
-		const restGap = Math.round(Math.max(58, L * 0.58));
-		const period = Math.round(L + beamLen + restGap);
-		const duration = Math.round(Math.min(3400, Math.max(1550, period * 8.2)));
+		const restGap = Math.round(Math.min(110, Math.max(46, L * 0.42)));
+		const period = Math.ceil(L + glowLen + restGap);
+		const duration = Math.round(Math.min(2800, Math.max(1250, period * 7.6)));
 		return { beamLen, headLen, glowLen, restGap, period, duration, capPad: BEAM_CAP_PAD };
 	}
 
 	const beamRate = (tier) => getOwn(BEAM_RATE, tier) || 1;
 
-	C.topologyWires = { speedTier, curve, extraLine, resample, keyframes, dotCount, tripMs, playbackRate, beamSpec, beamRate };
+	function flowRate(bytesPerSec) {
+		if (!finite(bytesPerSec) || bytesPerSec < FLOW_MIN_BPS) return 0;
+		const t = Math.min(1, Math.max(0, (Math.log10(bytesPerSec) - FLOW_LOG_MIN) / FLOW_LOG_SPAN));
+		return +(0.45 * Math.pow(9.5, t)).toFixed(3);
+	}
+
+	function flowOpacity(bytesPerSec) {
+		if (!finite(bytesPerSec) || bytesPerSec < FLOW_MIN_BPS) return 0;
+		const t = Math.min(1, Math.max(0, (Math.log10(bytesPerSec) - FLOW_LOG_MIN) / 4));
+		return +(0.62 + 0.38 * t).toFixed(3);
+	}
+
+	C.topologyWires = { speedTier, curve, extraLine, resample, keyframes, dotCount, tripMs, playbackRate, beamSpec, beamRate, flowRate, flowOpacity };
 
 	/* ------------------------------------------------------------------
 	 * Carbon frosted-glass Network Topology Panel renderer
@@ -1068,6 +1083,16 @@
 
 		const h = C.h;
 		this.countEl = h('span', { class: 'cb-topo-count' });
+		this.legendEl = h('span', { class: 'cb-topo-legend', 'aria-hidden': 'true' }, [
+			h('span', { class: 'cb-topo-leg is-down' }, [
+				h('span', { class: 'cb-topo-leg-bar' }),
+				h('span', { text: t('Download') })
+			]),
+			h('span', { class: 'cb-topo-leg is-up' }, [
+				h('span', { class: 'cb-topo-leg-bar' }),
+				h('span', { text: t('Upload') })
+			])
+		]);
 		this.statusEl = h('span', { class: 'cb-pill sm off', text: '…' });
 		this.viewAllBtn = h('button', { type: 'button', class: 'cb-card-link cb-topo-all-btn', text: t('View devices') });
 		this.viewAllBtn.addEventListener('click', () => this.onFilter(null));
@@ -1085,7 +1110,7 @@
 		this.el = h('div', { class: 'cb-card cb-topology span-12', 'data-panel-key': 'topology' }, [
 			h('div', { class: 'cb-card-head' }, [
 				h('h3', null, [t('Network topology'), this.countEl]),
-				h('div', { class: 'cb-topo-head-aside' }, [this.statusEl, this.viewAllBtn])
+				h('div', { class: 'cb-topo-head-aside' }, [this.legendEl, this.statusEl, this.viewAllBtn])
 			]),
 			this.stage
 		]);
@@ -1507,27 +1532,31 @@
 	TopologyPanel.prototype.wireList = function () {
 		const n = this.nodes, m = this.model, out = [];
 		if (!n || !m) return out;
+		const ratePair = (r) => ({
+			down: r && finite(r.down) && r.down > 0 ? r.down : 0,
+			up: r && finite(r.up) && r.up > 0 ? r.up : 0
+		});
 		const main = m.uplinks[0];
 		const mainActive = !!(main && main.up && main.defaultRoute);
-		const mainBps = mainActive && main.rate ? main.rate.down + main.rate.up : 0;
-		out.push({ key: 'gw', from: n.gw, to: n.router, bps: mainBps, color: COLORS.accent, main: true });
+		const mainR = mainActive ? ratePair(main.rate) : { down: 0, up: 0 };
+		out.push({ key: 'gw', from: n.gw, to: n.router, down: mainR.down, up: mainR.up, bps: mainR.down + mainR.up, color: COLORS.accent, main: true });
 		n.extra.forEach((en, idx) => {
 			const u = m.uplinks.find((x) => x.iface === en.iface);
-			const bps = u && u.up && u.defaultRoute && u.rate ? u.rate.down + u.rate.up : 0;
-			out.push({ key: 'x:' + en.iface, from: en.el, to: n.router, bps, color: COLORS.teal, extraIdx: idx });
+			const r = u && u.up && u.defaultRoute ? ratePair(u.rate) : { down: 0, up: 0 };
+			out.push({ key: 'x:' + en.iface, from: en.el, to: n.router, down: r.down, up: r.up, bps: r.down + r.up, color: COLORS.teal, extraIdx: idx });
 		});
 		n.radios.forEach((rn) => {
-			const r = m.radios.find((x) => x.id === rn.id);
-			const bps = r && r.rate ? r.rate.down + r.rate.up : 0;
-			const bk = r ? r.bandKey : rn.bandKey;
-			out.push({ key: 'r:' + rn.id, from: n.router, to: rn.el, bps, color: getOwn(BAND_COLOR, bk) || COLORS.blue });
+			const rad = m.radios.find((x) => x.id === rn.id);
+			const r = ratePair(rad && rad.rate);
+			const bk = rad ? rad.bandKey : rn.bandKey;
+			out.push({ key: 'r:' + rn.id, from: n.router, to: rn.el, down: r.down, up: r.up, bps: r.down + r.up, color: getOwn(BAND_COLOR, bk) || COLORS.blue });
 		});
-		const wBps = m.wired.rate ? m.wired.rate.down + m.wired.rate.up : 0;
-		out.push({ key: 'w', from: n.router, to: n.wired, bps: wBps, color: COLORS.indigo });
+		const wR = ratePair(m.wired.rate);
+		out.push({ key: 'w', from: n.router, to: n.wired, down: wR.down, up: wR.up, bps: wR.down + wR.up, color: COLORS.indigo });
 		n.networks.forEach((nn) => {
 			const net = m.networks.find((x) => x.name === nn.name);
-			const bps = net && net.rate ? net.rate.down + net.rate.up : 0;
-			out.push({ key: 'n:' + nn.name, from: n.router, to: nn.el, bps, color: COLORS.teal });
+			const r = ratePair(net && net.rate);
+			out.push({ key: 'n:' + nn.name, from: n.router, to: nn.el, down: r.down, up: r.up, bps: r.down + r.up, color: COLORS.teal });
 		});
 		return out;
 	};
@@ -1580,9 +1609,18 @@
 			seen[w.key] = true;
 			let g = this.wireMap[w.key];
 			if (!g) {
+				const downGroup = svgEl('g', { class: 'cb-topo-fdir is-down' });
+				const upGroup = svgEl('g', { class: 'cb-topo-fdir is-up' });
+				const fw = svgEl('g', { class: 'cb-topo-fwire' });
+				fw.appendChild(downGroup);
+				fw.appendChild(upGroup);
 				g = this.wireMap[w.key] = {
 					base: svgEl('path', { class: 'cb-topo-wire' }),
-					fw: svgEl('g', { class: 'cb-topo-fwire' }),
+					fw,
+					dirs: {
+						down: { group: downGroup, paths: [], anims: [], d: null, rate: 0 },
+						up: { group: upGroup, paths: [], anims: [], d: null, rate: 0 }
+					},
 					dots: [], anims: [], d: null, samples: [], len: 0, tier: 0, start: null, end: null
 				};
 				this.wireLayer.appendChild(g.base);
@@ -1608,7 +1646,7 @@
 				g.start = geom.pts.length ? geom.pts[0] : null;
 				g.end = geom.pts.length ? geom.pts[geom.pts.length - 1] : null;
 			}
-			const active = C.topologyWires.speedTier(w.bps) > 0;
+			const active = C.topologyWires.flowRate(w.down) > 0 || C.topologyWires.flowRate(w.up) > 0;
 			addPin(g.start, w.color, active, w.from === this.nodes.router);
 			addPin(g.end, w.color, active, w.to === this.nodes.router);
 		});
@@ -1639,6 +1677,55 @@
 		this.paintWireState(list);
 	};
 
+	TopologyPanel.prototype.syncDirBeam = function (g, dirKey, bps, isMain, wIdx, still) {
+		const ds = g.dirs[dirKey];
+		const isUp = dirKey === 'up';
+		const rate = C.topologyWires.flowRate(bps);
+		if (rate > 0 && !still && g.d && g.len >= 12 && typeof g.base.animate === 'function') {
+			const op = C.topologyWires.flowOpacity(bps);
+			if (ds.d !== g.d) {
+				this.clearDir(ds);
+				ds.d = g.d;
+				const sp = C.topologyWires.beamSpec(g.len);
+				const phase = sp.duration * (((wIdx * 0.37) + (isUp ? 0.5 : 0)) % 1);
+				const layers = [
+					{ cls: 'cb-topo-beam cb-topo-beam-glow', len: sp.glowLen },
+					{ cls: 'cb-topo-beam cb-topo-beam-tail', len: sp.beamLen },
+					{ cls: 'cb-topo-beam cb-topo-beam-head', len: sp.headLen }
+				];
+				layers.forEach((ly) => {
+					const p = svgEl('path', {
+						class: ly.cls + (isMain ? ' is-main' : ''),
+						d: g.d,
+						'stroke-dasharray': ly.len + ' ' + Math.max(1, sp.period - ly.len)
+					});
+					const startOff = isUp ? +(sp.period - (g.len + sp.capPad)).toFixed(2) : (ly.len + sp.capPad);
+					const endOff = isUp ? +(startOff + sp.period).toFixed(2) : +(startOff - sp.period).toFixed(2);
+					ds.group.appendChild(p);
+					const anim = p.animate(
+						[{ strokeDashoffset: startOff }, { strokeDashoffset: endOff }],
+						{ duration: sp.duration, iterations: Infinity, easing: 'linear' }
+					);
+					anim.playbackRate = rate;
+					anim.currentTime = phase;
+					ds.paths.push(p);
+					ds.anims.push(anim);
+				});
+				ds.rate = rate;
+			}
+			else if (Math.abs(ds.rate - rate) > 0.005) {
+				ds.anims.forEach((a) => { a.playbackRate = rate; });
+				ds.rate = rate;
+			}
+			ds.group.style.setProperty('--flow-op', String(op));
+			ds.group.classList.add('is-on');
+			return true;
+		}
+		ds.group.classList.remove('is-on');
+		this.clearDir(ds);
+		return false;
+	};
+
 	TopologyPanel.prototype.paintWireState = function (list) {
 		if (this._destroyed) return;
 		if (!this.nodes || !this.stage.isConnected || !this._laidOut) {
@@ -1649,60 +1736,35 @@
 		(list || this.wireList()).forEach((w, wIdx) => {
 			const g = this.wireMap[w.key];
 			if (!g) return;
-			const tier = C.topologyWires.speedTier(w.bps);
-			const active = tier > 0;
+			const active = C.topologyWires.flowRate(w.down) > 0 || C.topologyWires.flowRate(w.up) > 0;
 			g.base.setAttribute('class', 'cb-topo-wire' + (w.main ? ' is-main' : '') + (active ? ' is-active' : ''));
 			g.base.style.setProperty('--c', w.color);
-			g.fw.style.setProperty('--c', w.color);
-			if (active && !still && g.d && g.len >= 12 && typeof g.base.animate === 'function') {
-				if (g.dotsFor !== g.d) {
-					this.clearDots(g);
-					g.dotsFor = g.d;
-					const sp = C.topologyWires.beamSpec(g.len);
-					const rate = C.topologyWires.beamRate(tier);
-					const phase = sp.duration * ((wIdx * 0.37) % 1);
-					const layers = [
-						{ cls: 'cb-topo-beam cb-topo-beam-glow', len: sp.glowLen },
-						{ cls: 'cb-topo-beam cb-topo-beam-tail', len: sp.beamLen },
-						{ cls: 'cb-topo-beam cb-topo-beam-head', len: sp.headLen }
-					];
-					layers.forEach((ly) => {
-						const p = svgEl('path', {
-							class: ly.cls + (w.main ? ' is-main' : ''),
-							d: g.d,
-							'stroke-dasharray': ly.len + ' ' + Math.max(1, sp.period - ly.len)
-						});
-						const startOff = ly.len + sp.capPad;
-						const endOff = startOff - sp.period;
-						g.fw.appendChild(p);
-						const anim = p.animate(
-							[{ strokeDashoffset: startOff }, { strokeDashoffset: endOff }],
-							{ duration: sp.duration, iterations: Infinity, easing: 'linear' }
-						);
-						anim.playbackRate = rate;
-						anim.currentTime = phase;
-						g.dots.push(p);
-						g.anims.push(anim);
-					});
-				}
-				else if (g.tier !== tier) {
-					const rate = C.topologyWires.beamRate(tier);
-					g.anims.forEach((a) => { a.playbackRate = rate; });
-				}
-				g.tier = tier;
-				g.fw.classList.add('is-on');
-			}
-			else {
-				g.fw.classList.remove('is-on');
-				this.clearDots(g);
-				g.tier = 0;
-			}
+			const downOn = this.syncDirBeam(g, 'down', w.down, w.main, wIdx, still);
+			const upOn = this.syncDirBeam(g, 'up', w.up, w.main, wIdx, still);
+			g.dots = g.dirs.down.paths.concat(g.dirs.up.paths);
+			g.anims = g.dirs.down.anims.concat(g.dirs.up.anims);
+			g.dotsFor = g.dirs.down.d || g.dirs.up.d || null;
+			g.tier = (downOn || upOn) ? C.topologyWires.speedTier(w.bps) : 0;
+			g.fw.classList.toggle('is-on', downOn || upOn);
 		});
 	};
 
+	TopologyPanel.prototype.clearDir = function (ds) {
+		ds.anims.forEach((a) => { try { a.cancel(); } catch (e) { /* ignore */ } });
+		ds.paths.forEach((p) => { if (p.parentNode) p.parentNode.removeChild(p); });
+		ds.anims = [];
+		ds.paths = [];
+		ds.d = null;
+		ds.rate = 0;
+	};
+
 	TopologyPanel.prototype.clearDots = function (g) {
-		g.anims.forEach((a) => { try { a.cancel(); } catch (e) { /* ignore */ } });
-		g.dots.forEach((d) => { if (d.parentNode) d.parentNode.removeChild(d); });
+		if (g.dirs) {
+			g.dirs.down.group.classList.remove('is-on');
+			g.dirs.up.group.classList.remove('is-on');
+			this.clearDir(g.dirs.down);
+			this.clearDir(g.dirs.up);
+		}
 		g.anims = [];
 		g.dots = [];
 		g.dotsFor = null;

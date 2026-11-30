@@ -1852,8 +1852,13 @@ test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motio
 	assert.equal(panel.wireMap.gw.tier, 2);
 	assert.equal(panel.wireMap['r:radio0'].dots.length, 0, 'idle wire has no animated dots');
 
-	// Upgrading speed tier adjusts playbackRate in-place without recreating dots
+	// Upgrading speed smoothly scales down & up playbackRates in-place without recreating beam paths
 	const initialDots = panel.wireMap.gw.dots.slice();
+	const prevDownRate = panel.wireMap.gw.dirs.down.anims[0].playbackRate;
+	const prevUpRate = panel.wireMap.gw.dirs.up.anims[0].playbackRate;
+	assert.equal(prevDownRate, C.topologyWires.flowRate(2000000));
+	assert.equal(prevUpRate, C.topologyWires.flowRate(500000));
+	assert.ok(prevDownRate > prevUpRate, 'faster download runs faster than slower upload on same wire');
 	const mFast = samplePanelModel(C.topologyModel, {
 		devRates: new Map([
 			['wan', { rx: 20000000, tx: 5000000 }], // tier 3
@@ -1865,8 +1870,11 @@ test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motio
 	panel.render(mFast);
 	env.flushRaf();
 	assert.equal(panel.wireMap.gw.tier, 3);
-	assert.deepEqual(panel.wireMap.gw.dots, initialDots, 'tier change reuses existing beam path elements');
-	assert.equal(panel.wireMap.gw.anims[0].playbackRate, C.topologyWires.beamRate(3));
+	assert.deepEqual(panel.wireMap.gw.dots, initialDots, 'speed change reuses existing beam path elements');
+	assert.equal(panel.wireMap.gw.dirs.down.anims[0].playbackRate, C.topologyWires.flowRate(20000000));
+	assert.equal(panel.wireMap.gw.dirs.up.anims[0].playbackRate, C.topologyWires.flowRate(5000000));
+	assert.ok(panel.wireMap.gw.dirs.down.anims[0].playbackRate > prevDownRate, 'higher download speed accelerates download beam');
+	assert.ok(panel.wireMap.gw.dirs.up.anims[0].playbackRate > prevUpRate, 'higher upload speed accelerates upload beam');
 
 	// visibilitychange -> hidden stops all flows; visible restores them
 	state.hidden = true;
@@ -2196,20 +2204,29 @@ test('TopologyPanel emits curved SVG beam WAAPI keyframes and recreates beams wh
 	env.flushRaf();
 
 	assert.ok(animations.length > 0, 'WAAPI animations created for active curved fiber beams');
-	assert.equal(panel.wireMap.gw.dots.length, 3, 'each active wire renders 3 layered SVG beam paths (glow, tail, head)');
+	assert.equal(panel.wireMap.gw.dirs.down.paths.length, 3, 'download renders 3 layered SVG beam paths (glow, tail, head)');
+	assert.equal(panel.wireMap.gw.dirs.up.paths.length, 3, 'upload renders 3 layered SVG beam paths (glow, tail, head)');
+	assert.equal(panel.wireMap.gw.dots.length, 6, 'full-duplex wire combines 3 download + 3 upload beam paths');
 	assert.ok(panel.pinLayer.children.length >= 4, 'terminal anchor pins rendered at wire endpoints');
-	animations.forEach((a) => {
+	panel.wireMap.gw.dirs.down.anims.forEach((a) => {
 		assert.equal(a.keyframes.length, 2);
 		a.keyframes.forEach((frame) => {
-			assert.deepEqual(Object.keys(frame), ['strokeDashoffset'], 'curved SVG beam WAAPI keyframes animate only strokeDashoffset');
+			assert.deepEqual(Object.keys(frame), ['strokeDashoffset'], 'download beam animates only strokeDashoffset');
 		});
-		assert.ok(a.keyframes[0].strokeDashoffset > 0 && a.keyframes[1].strokeDashoffset < 0, 'beam starts cleanly before path and exits past path end');
+		assert.ok(a.keyframes[0].strokeDashoffset > a.keyframes[1].strokeDashoffset, 'download beam sweeps forward (from -> to)');
+	});
+	panel.wireMap.gw.dirs.up.anims.forEach((a) => {
+		assert.equal(a.keyframes.length, 2);
+		a.keyframes.forEach((frame) => {
+			assert.deepEqual(Object.keys(frame), ['strokeDashoffset'], 'upload beam animates only strokeDashoffset');
+		});
+		assert.ok(a.keyframes[0].strokeDashoffset < a.keyframes[1].strokeDashoffset, 'upload beam sweeps in reverse (to -> from)');
 	});
 
 	const oldPath = panel.wireMap.gw.d;
 	const oldAnims = panel.wireMap.gw.anims.slice();
 	const oldDots = panel.wireMap.gw.dots.slice();
-	assert.equal(oldAnims.length, 3);
+	assert.equal(oldAnims.length, 6);
 
 	// Change layout geometry and trigger ResizeObserver
 	panel.stage._rect = { left: 0, top: 0, width: 1000, height: 340 };
@@ -2224,13 +2241,85 @@ test('TopologyPanel emits curved SVG beam WAAPI keyframes and recreates beams wh
 	assert.ok(oldAnims.every((a) => a.cancelled), 'old WAAPI animations cancelled on geometry change');
 	assert.ok(oldDots.every((d) => d.parentNode === null), 'old beam path nodes detached on geometry change');
 	assert.equal(panel.wireMap.gw.dotsFor, panel.wireMap.gw.d, 'new beams bound to updated path d');
-	assert.equal(panel.wireMap.gw.anims.length, 3);
+	assert.equal(panel.wireMap.gw.anims.length, 6);
 	assert.ok(panel.wireMap.gw.anims.every((a) => !a.cancelled));
 	panel.wireMap.gw.anims.forEach((a) => {
 		a.keyframes.forEach((frame) => {
 			assert.deepEqual(Object.keys(frame), ['strokeDashoffset']);
 		});
 	});
+	panel.destroy();
+});
+
+test('topologyWires.flowRate & flowOpacity scale monotonically with speed and TopologyPanel isolates download vs upload flows', () => {
+	const env = createEnv({ hasResizeObserver: true });
+	const { C, document } = env;
+	const W = C.topologyWires;
+
+	for (const idle of [0, -100, 500, 1023, NaN, Infinity, null, undefined]) {
+		assert.equal(W.flowRate(idle), 0, `flowRate(${String(idle)}) is 0 below 1 KB/s`);
+		assert.equal(W.flowOpacity(idle), 0, `flowOpacity(${String(idle)}) is 0 below 1 KB/s`);
+	}
+	const samples = [1024, 10240, 102400, 1048576, 10485760, 104857600, 320000000];
+	const rates = samples.map((bps) => W.flowRate(bps));
+	for (let i = 1; i < rates.length; i++) {
+		assert.ok(rates[i] > rates[i - 1], `flowRate strictly increases: ${samples[i - 1]} (${rates[i - 1]}) < ${samples[i]} (${rates[i]})`);
+	}
+	assert.equal(W.flowRate(1e9), W.flowRate(5e8), 'extreme speed saturates cleanly at upper cap');
+	assert.ok(W.flowOpacity(1024) >= 0.6 && W.flowOpacity(1024) < W.flowOpacity(1048576));
+	assert.equal(W.flowOpacity(20e6), 1);
+
+	const panel = new C.TopologyPanel();
+	document.body.appendChild(panel.el);
+	const setRects = () => {
+		panel.stage._rect = { left: 0, top: 0, width: 800, height: 300 };
+		panel.nodes.gw._rect = { left: 0, top: 20, width: 180, height: 80 };
+		panel.nodes.router._rect = { left: 300, top: 40, width: 200, height: 90 };
+		panel.nodes.radios[0].el._rect = { left: 580, top: 10, width: 200, height: 60 };
+		panel.nodes.radios[1].el._rect = { left: 580, top: 90, width: 200, height: 80 };
+		panel.nodes.radios[2].el._rect = { left: 580, top: 180, width: 200, height: 50 };
+		panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
+	};
+
+	// Download-only on wan, upload-only on lan1
+	panel.render(samplePanelModel(C.topologyModel, {
+		extraWan: false,
+		tunnel: false,
+		devRates: new Map([
+			['wan', { rx: 5000000, tx: 0 }],    // download only
+			['lan1', { rx: 2000000, tx: 0 }]    // LAN rx = client upload only
+		])
+	}));
+	setRects();
+	env.flushRaf();
+
+	assert.equal(panel.wireMap.gw.dirs.down.paths.length, 3, 'download-only WAN spawns only download beams');
+	assert.equal(panel.wireMap.gw.dirs.up.paths.length, 0, 'download-only WAN spawns no upload beams');
+	assert.equal(panel.wireMap.gw.dirs.down.group.classList.contains('is-on'), true);
+	assert.equal(panel.wireMap.gw.dirs.up.group.classList.contains('is-on'), false);
+
+	assert.equal(panel.wireMap.w.dirs.down.paths.length, 0, 'upload-only wired spawns no download beams');
+	assert.equal(panel.wireMap.w.dirs.up.paths.length, 3, 'upload-only wired spawns only upload beams');
+	assert.equal(panel.wireMap.w.dirs.down.group.classList.contains('is-on'), false);
+	assert.equal(panel.wireMap.w.dirs.up.group.classList.contains('is-on'), true);
+	assert.equal(panel.wireMap.w.dirs.up.anims[0].playbackRate, W.flowRate(2000000));
+
+	// Turning upload on for WAN starts upload beams while preserving existing download paths
+	const prevDownPaths = panel.wireMap.gw.dirs.down.paths.slice();
+	panel.render(samplePanelModel(C.topologyModel, {
+		extraWan: false,
+		tunnel: false,
+		devRates: new Map([
+			['wan', { rx: 25000000, tx: 500000 }],
+			['lan1', { rx: 0, tx: 0 }]
+		])
+	}));
+	env.flushRaf();
+	assert.deepEqual(panel.wireMap.gw.dirs.down.paths, prevDownPaths, 'enabling upload preserves running download beams');
+	assert.equal(panel.wireMap.gw.dirs.down.anims[0].playbackRate, W.flowRate(25000000));
+	assert.equal(panel.wireMap.gw.dirs.up.paths.length, 3);
+	assert.equal(panel.wireMap.gw.dirs.up.anims[0].playbackRate, W.flowRate(500000));
+	assert.equal(panel.wireMap.w.dots.length, 0, 'idle wired clears upload beams cleanly');
 	panel.destroy();
 });
 

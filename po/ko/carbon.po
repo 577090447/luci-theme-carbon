@@ -333,6 +333,7 @@ msgid "Double NAT"
 msgstr "이중 NAT"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/carbon/topology.js
 msgid "Download"
 msgstr "다운로드"
 
@@ -953,6 +954,7 @@ msgid "Updates"
 msgstr "업데이트"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/carbon/topology.js
 msgid "Upload"
 msgstr "업로드"
 

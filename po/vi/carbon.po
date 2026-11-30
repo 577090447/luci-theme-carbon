@@ -333,6 +333,7 @@ msgid "Double NAT"
 msgstr "NAT kép"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/carbon/topology.js
 msgid "Download"
 msgstr "Tải xuống"
 
@@ -953,6 +954,7 @@ msgid "Updates"
 msgstr "Cập nhật"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/carbon/topology.js
 msgid "Upload"
 msgstr "Tải lên"
 

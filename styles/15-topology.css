@@ -23,6 +23,40 @@
 	min-width: 0;
 	max-width: 100%;
 }
+.cb-topo-legend {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	margin-right: 4px;
+	color: var(--cb-text-2);
+	font-size: 11px;
+	font-weight: 500;
+}
+.cb-topo-leg {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	white-space: nowrap;
+}
+.cb-topo-leg-bar {
+	position: relative;
+	width: 18px;
+	height: 2px;
+	border-radius: 999px;
+}
+.cb-topo-leg-bar::after {
+	content: "";
+	position: absolute;
+	top: 50%;
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	transform: translateY(-50%);
+}
+.cb-topo-leg.is-down .cb-topo-leg-bar { background: linear-gradient(to right, transparent, var(--cb-blue)); }
+.cb-topo-leg.is-down .cb-topo-leg-bar::after { right: 0; background: var(--cb-blue); }
+.cb-topo-leg.is-up .cb-topo-leg-bar { background: linear-gradient(to left, transparent, var(--cb-purple)); }
+.cb-topo-leg.is-up .cb-topo-leg-bar::after { left: 0; background: var(--cb-purple); }
 .cb-topo-all-btn {
 	max-width: 100%;
 	border: 0;
@@ -66,12 +100,19 @@
 .cb-topo-wire.is-active { stroke: var(--c, var(--cb-accent)); stroke-opacity: .3; }
 :root[data-darkmode="true"] .cb-topo-wire.is-active { stroke-opacity: .36; }
 
-/* Curved optical-fiber flow beams (glow + tapered tail + bright core tip) */
+/* Curved bidirectional optical-fiber flow beams (down=blue forward, up=purple reverse) */
 .cb-topo-fwire {
 	opacity: 0;
 	transition: opacity .32s var(--cb-ease);
 }
 .cb-topo-fwire.is-on { opacity: 1; }
+.cb-topo-fdir {
+	opacity: 0;
+	transition: opacity .32s var(--cb-ease);
+}
+.cb-topo-fdir.is-on { opacity: var(--flow-op, 1); }
+.cb-topo-fdir.is-down { --c: var(--cb-blue); }
+.cb-topo-fdir.is-up { --c: var(--cb-purple); }
 .cb-topo-beam {
 	fill: none;
 	stroke: var(--c, var(--cb-accent));
@@ -515,6 +556,7 @@ button.cb-topo-node:active { transform: scale(.985); }
 
 /* Phone & narrow-container vertical tree with left-rail rounded elbows */
 @container (max-width: 500px) {
+	.cb-topo-legend { display: none; }
 	.cb-topo-grid {
 		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto;
@@ -538,6 +580,7 @@ button.cb-topo-node:active { transform: scale(.985); }
 	.cb-topo-row { min-height: 38px; }
 }
 @media (max-width: 719px) {
+	.cb-topo-legend { display: none; }
 	.cb-topo-grid {
 		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto;
