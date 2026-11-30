@@ -845,7 +845,7 @@
 	};
 
 	/* ------------------------------------------------------------------
-	 * Pure SVG wire geometry & compositor-only WAAPI flow dot helpers
+	 * Pure SVG wire geometry & HiDPI Canvas 2D optical-fiber flow helpers
 	 * ------------------------------------------------------------------ */
 	const WIRE_STEPS = 32;
 	const WIRE_MAX_SAMPLES = 512;
@@ -855,10 +855,31 @@
 	const DOT_STRIDE = 36;
 	const PERIOD = { 1: 1800, 2: 1100, 3: 640 };
 	const BEAM_RATE = { 1: 1, 2: 1.55, 3: 2.35 };
-	const BEAM_CAP_PAD = 4;
+	const BEAM_CAP_PAD = 6;
+	const COMET_TAIL_STEPS = [
+		[1.00, 0.85, 0.035],
+		[0.90, 0.98, 0.045],
+		[0.80, 1.12, 0.055],
+		[0.70, 1.26, 0.068],
+		[0.60, 1.40, 0.082],
+		[0.50, 1.54, 0.098],
+		[0.41, 1.68, 0.120],
+		[0.32, 1.82, 0.150],
+		[0.24, 1.96, 0.190],
+		[0.17, 2.10, 0.245],
+		[0.11, 2.24, 0.320],
+		[0.05, 2.38, 0.450]
+	];
+	const COMET_SHEEN_STEPS = [
+		[0.72, 3.2, 0.036],
+		[0.45, 4.4, 0.052],
+		[0.22, 5.4, 0.072]
+	];
 	const FLOW_MIN_BPS = 1024;
 	const FLOW_LOG_MIN = Math.log10(FLOW_MIN_BPS);
 	const FLOW_LOG_SPAN = 5.5;
+	const FALLBACK_RGB_LIGHT = { down: [59, 130, 246], up: [139, 92, 246] };
+	const FALLBACK_RGB_DARK = { down: [96, 165, 250], up: [167, 139, 250] };
 	const f1 = (v) => v.toFixed(1);
 
 	function pushQuad(pts, x0, y0, cx, cy, x2, y2) {
@@ -976,13 +997,14 @@
 
 	function beamSpec(len) {
 		const L = finite(len) && len > 0 ? len : 0;
-		const beamLen = Math.round(Math.min(42, Math.max(16, L * 0.28)));
-		const headLen = Math.round(Math.max(7, beamLen * 0.42));
-		const glowLen = Math.round(beamLen * 1.18);
-		const restGap = Math.round(Math.min(110, Math.max(46, L * 0.42)));
-		const period = Math.ceil(L + glowLen + restGap);
+		const beamLen = Math.round(Math.min(48, Math.max(20, L * 0.34)));
+		const tipLen = +(Math.min(3.5, Math.max(2.2, beamLen * 0.07))).toFixed(1);
+		const bloomTail = +(beamLen * 0.68).toFixed(1);
+		const bloomHead = +(Math.max(6, beamLen * 0.24)).toFixed(1);
+		const restGap = Math.round(Math.min(108, Math.max(48, L * 0.4)));
+		const period = Math.ceil(L + beamLen + restGap);
 		const duration = Math.round(Math.min(2800, Math.max(1250, period * 7.6)));
-		return { beamLen, headLen, glowLen, restGap, period, duration, capPad: BEAM_CAP_PAD };
+		return { beamLen, headLen: tipLen, tipLen, glowLen: bloomTail, bloomTail, bloomHead, restGap, period, duration, capPad: BEAM_CAP_PAD };
 	}
 
 	const beamRate = (tier) => getOwn(BEAM_RATE, tier) || 1;
@@ -999,7 +1021,166 @@
 		return +(0.62 + 0.38 * t).toFixed(3);
 	}
 
-	C.topologyWires = { speedTier, curve, extraLine, resample, keyframes, dotCount, tripMs, playbackRate, beamSpec, beamRate, flowRate, flowOpacity };
+	function buildArc(pts) {
+		if (!Array.isArray(pts) || pts.length < 2) return { pts: [], cum: [0], len: 0 };
+		const cum = [0];
+		for (let i = 1; i < pts.length; i++)
+			cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+		const len = cum[cum.length - 1];
+		return finite(len) && len > 0 ? { pts, cum, len } : { pts: [], cum: [0], len: 0 };
+	}
+
+	function pointAt(arc, s, out) {
+		const pts = arc.pts, cum = arc.cum, last = pts.length - 1;
+		if (s <= 0) { out[0] = pts[0][0]; out[1] = pts[0][1]; return out; }
+		if (s >= arc.len) { out[0] = pts[last][0]; out[1] = pts[last][1]; return out; }
+		let lo = 1, hi = last;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (cum[mid] < s) lo = mid + 1;
+			else hi = mid;
+		}
+		const seg = cum[lo] - cum[lo - 1];
+		const frac = seg > 0 ? (s - cum[lo - 1]) / seg : 0;
+		out[0] = pts[lo - 1][0] + (pts[lo][0] - pts[lo - 1][0]) * frac;
+		out[1] = pts[lo - 1][1] + (pts[lo][1] - pts[lo - 1][1]) * frac;
+		return out;
+	}
+
+	const _arcPtA = [0, 0];
+	const _arcPtB = [0, 0];
+
+	function traceArcSubpath(ctx, arc, s0, s1) {
+		const a = Math.max(0, Math.min(arc.len, s0));
+		const b = Math.max(0, Math.min(arc.len, s1));
+		if (b - a < 0.08) return false;
+		const pts = arc.pts, cum = arc.cum, last = pts.length - 1;
+		pointAt(arc, a, _arcPtA);
+		ctx.beginPath();
+		ctx.moveTo(_arcPtA[0], _arcPtA[1]);
+		let lo = 1, hi = last;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (cum[mid] <= a) lo = mid + 1;
+			else hi = mid;
+		}
+		for (let i = lo; i < pts.length && cum[i] < b; i++)
+			ctx.lineTo(pts[i][0], pts[i][1]);
+		pointAt(arc, b, _arcPtB);
+		ctx.lineTo(_arcPtB[0], _arcPtB[1]);
+		return true;
+	}
+
+	function parseCssRgb(str, fallback) {
+		if (typeof str === 'string') {
+			const s = str.trim();
+			const hm = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+			if (hm) {
+				const h = hm[1].length === 3
+					? hm[1][0] + hm[1][0] + hm[1][1] + hm[1][1] + hm[1][2] + hm[1][2]
+					: hm[1];
+				return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+			}
+			const rm = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(s);
+			if (rm) return [Math.round(+rm[1]), Math.round(+rm[2]), Math.round(+rm[3])];
+		}
+		return fallback;
+	}
+
+	function makePhotonSprite(rgb, dark, dpr) {
+		const r = 13;
+		const size = r * 2;
+		const c = document.createElement('canvas');
+		c.width = Math.max(1, Math.round(size * dpr));
+		c.height = Math.max(1, Math.round(size * dpr));
+		const ctx = typeof c.getContext === 'function' ? c.getContext('2d') : null;
+		if (!ctx) return null;
+		ctx.scale(dpr, dpr);
+		const R = rgb[0], G = rgb[1], B = rgb[2];
+		const g1 = ctx.createRadialGradient(r, r, 0, r, r, r);
+		g1.addColorStop(0, 'rgba(' + R + ',' + G + ',' + B + ',' + (dark ? 0.56 : 0.34) + ')');
+		g1.addColorStop(0.24, 'rgba(' + R + ',' + G + ',' + B + ',' + (dark ? 0.24 : 0.14) + ')');
+		g1.addColorStop(0.58, 'rgba(' + R + ',' + G + ',' + B + ',' + (dark ? 0.06 : 0.03) + ')');
+		g1.addColorStop(1, 'rgba(' + R + ',' + G + ',' + B + ',0)');
+		ctx.fillStyle = g1;
+		ctx.fillRect(0, 0, size, size);
+		const cr = dark ? 2.6 : 2.3;
+		const g2 = ctx.createRadialGradient(r, r, 0, r, r, cr);
+		if (dark) {
+			g2.addColorStop(0, 'rgba(255,255,255,0.98)');
+			g2.addColorStop(0.45, 'rgba(' + Math.round(R + (255 - R) * 0.52) + ',' + Math.round(G + (255 - G) * 0.52) + ',' + Math.round(B + (255 - B) * 0.52) + ',0.92)');
+			g2.addColorStop(1, 'rgba(' + R + ',' + G + ',' + B + ',0)');
+		}
+		else {
+			g2.addColorStop(0, 'rgba(' + Math.round(R + (255 - R) * 0.62) + ',' + Math.round(G + (255 - G) * 0.62) + ',' + Math.round(B + (255 - B) * 0.62) + ',0.98)');
+			g2.addColorStop(0.55, 'rgba(' + R + ',' + G + ',' + B + ',0.9)');
+			g2.addColorStop(1, 'rgba(' + R + ',' + G + ',' + B + ',0)');
+		}
+		ctx.fillStyle = g2;
+		ctx.beginPath();
+		ctx.arc(r, r, cr, 0, Math.PI * 2);
+		ctx.fill();
+		return { canvas: c, radius: r };
+	}
+
+	function drawComet(ctx, arc, sHead, beamLen, isUp, rgb, sprite, op, dark) {
+		const L = arc.len;
+		if (!(L >= 12) || !(op > 0.005)) return;
+		const dir = isUp ? -1 : 1;
+		const sTail = sHead - dir * beamLen;
+		const minS = Math.min(sHead, sTail);
+		const maxS = Math.max(sHead, sTail);
+		if (maxS <= 0 || minS >= L) return;
+
+		const R = rgb[0], G = rgb[1], B = rgb[2];
+		const baseStroke = 'rgb(' + R + ',' + G + ',' + B + ')';
+		const warmStroke = dark
+			? 'rgb(' + Math.round(R + (255 - R) * 0.42) + ',' + Math.round(G + (255 - G) * 0.42) + ',' + Math.round(B + (255 - B) * 0.42) + ')'
+			: baseStroke;
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+
+		// 1. Subtle soft sheen envelope along the front of the comet (zero SVG filter!)
+		const sheenScale = op * (dark ? 1 : 0.62);
+		ctx.strokeStyle = baseStroke;
+		for (let i = 0; i < COMET_SHEEN_STEPS.length; i++) {
+			const st = COMET_SHEEN_STEPS[i];
+			const segEnd = sHead - dir * (beamLen * st[0]);
+			const lo = isUp ? sHead : segEnd;
+			const hi = isUp ? segEnd : sHead;
+			if (!traceArcSubpath(ctx, arc, lo, hi)) continue;
+			ctx.lineWidth = st[1];
+			ctx.globalAlpha = sheenScale * st[2];
+			ctx.stroke();
+		}
+
+		// 2. Smooth 12-layer concentric optical taper (zero seams, zero vertex dots!)
+		const coreScale = op * (dark ? 1 : 0.94);
+		for (let i = 0; i < COMET_TAIL_STEPS.length; i++) {
+			const st = COMET_TAIL_STEPS[i];
+			const segEnd = sHead - dir * (beamLen * st[0]);
+			const lo = isUp ? sHead : segEnd;
+			const hi = isUp ? segEnd : sHead;
+			if (!traceArcSubpath(ctx, arc, lo, hi)) continue;
+			ctx.strokeStyle = i >= 10 ? warmStroke : baseStroke;
+			ctx.lineWidth = st[1];
+			ctx.globalAlpha = coreScale * st[2];
+			ctx.stroke();
+		}
+
+		// 3. Cached radial optical bloom + specular core bead at leading apex
+		if (sprite && sHead >= -4 && sHead <= L + 4) {
+			const edgeFade = Math.max(0, Math.min(1, Math.min(sHead + 4, L - sHead + 4) / 9));
+			if (edgeFade > 0.01) {
+				pointAt(arc, Math.max(0, Math.min(L, sHead)), _arcPtA);
+				ctx.globalAlpha = op * edgeFade;
+				const r = sprite.radius;
+				ctx.drawImage(sprite.canvas, _arcPtA[0] - r, _arcPtA[1] - r, r * 2, r * 2);
+			}
+		}
+	}
+
+	C.topologyWires = { speedTier, curve, extraLine, resample, keyframes, dotCount, tripMs, playbackRate, beamSpec, beamRate, flowRate, flowOpacity, buildArc, pointAt };
 
 	/* ------------------------------------------------------------------
 	 * Carbon frosted-glass Network Topology Panel renderer
@@ -1076,7 +1257,15 @@
 		this.model = null;
 		this.nodes = null;
 		this.wireMap = Object.create(null);
+		this.pinItems = [];
 		this.wireRaf = 0;
+		this.flowRaf = 0;
+		this._lastFrame = 0;
+		this._canvasW = 0;
+		this._canvasH = 0;
+		this._canvasDpr = 0;
+		this._paletteKey = '';
+		this._palette = null;
 		this.ro = null;
 		this._laidOut = false;
 		this._destroyed = false;
@@ -1099,13 +1288,13 @@
 
 		this.svg = svgEl('svg', { class: 'cb-topo-wires', 'aria-hidden': 'true', focusable: 'false' });
 		this.wireLayer = svgEl('g', { class: 'cb-topo-wire-layer' });
-		this.beamLayer = svgEl('g', { class: 'cb-topo-beam-layer' });
 		this.pinLayer = svgEl('g', { class: 'cb-topo-pin-layer' });
 		this.svg.appendChild(this.wireLayer);
-		this.svg.appendChild(this.beamLayer);
 		this.svg.appendChild(this.pinLayer);
+		this.canvas = h('canvas', { class: 'cb-topo-flows', 'aria-hidden': 'true' });
+		this.ctx = typeof this.canvas.getContext === 'function' ? this.canvas.getContext('2d') : null;
 		this.grid = h('div', { class: 'cb-topo-grid' });
-		this.stage = h('div', { class: 'cb-topo-stage' }, [this.svg, this.grid]);
+		this.stage = h('div', { class: 'cb-topo-stage' }, [this.svg, this.canvas, this.grid]);
 
 		this.el = h('div', { class: 'cb-card cb-topology span-12', 'data-panel-key': 'topology' }, [
 			h('div', { class: 'cb-card-head' }, [
@@ -1167,7 +1356,8 @@
 			return;
 		}
 		this.updateContent(this.model);
-		this.scheduleWires();
+		if (this._laidOut) this.paintWireState();
+		else this.scheduleWires();
 	};
 
 	TopologyPanel.prototype.buildSkeleton = function (m) {
@@ -1177,10 +1367,10 @@
 		Object.keys(this.wireMap).forEach((k) => {
 			const g = this.wireMap[k];
 			if (g.base.parentNode) g.base.parentNode.removeChild(g.base);
-			if (g.fw.parentNode) g.fw.parentNode.removeChild(g.fw);
 			delete this.wireMap[k];
 		});
 		while (this.pinLayer.firstChild) this.pinLayer.removeChild(this.pinLayer.firstChild);
+		this.pinItems = [];
 		this.pinKey = '';
 		this.grid.innerHTML = '';
 		if (!m) {
@@ -1584,47 +1774,50 @@
 			return;
 		}
 		const vb = '0 0 ' + W + ' ' + H;
+		const dpr = Math.min(2, Math.max(1, finite(window.devicePixelRatio) ? window.devicePixelRatio : 1));
 		if (this.svg.getAttribute('viewBox') !== vb) {
 			this.svg.setAttribute('viewBox', vb);
 			this.svg.setAttribute('width', String(W));
 			this.svg.setAttribute('height', String(H));
+		}
+		if (this._canvasW !== W || this._canvasH !== H || this._canvasDpr !== dpr) {
+			this._canvasW = W;
+			this._canvasH = H;
+			this._canvasDpr = dpr;
+			this.canvas.width = Math.max(1, Math.round(W * dpr));
+			this.canvas.height = Math.max(1, Math.round(H * dpr));
+			this._paletteKey = '';
 		}
 		const rectOf = (el) => {
 			const b = el.getBoundingClientRect();
 			return { l: b.left - box.left, r: b.right - box.left, t: b.top - box.top, b: b.bottom - box.top, cy: (b.top + b.bottom) / 2 - box.top };
 		};
 		const list = this.wireList(), seen = Object.create(null), pins = new Map();
-		const addPin = (pt, color, active, isHub) => {
+		const addPin = (pt, color, active, isHub, wireKey) => {
 			if (!pt) return;
 			const pk = Math.round(pt[0]) + ',' + Math.round(pt[1]);
 			const prev = pins.get(pk);
-			if (!prev) pins.set(pk, { x: pt[0], y: pt[1], color: isHub ? COLORS.accent : color, active: !!active, count: 1 });
+			if (!prev) pins.set(pk, { x: pt[0], y: pt[1], color: isHub ? COLORS.accent : color, active: !!active, count: 1, wires: [wireKey] });
 			else {
 				prev.count++;
 				prev.active = prev.active || !!active;
+				prev.wires.push(wireKey);
 				if (prev.count > 1) prev.color = COLORS.accent;
 			}
 		};
-		list.forEach((w) => {
+		list.forEach((w, wIdx) => {
 			seen[w.key] = true;
 			let g = this.wireMap[w.key];
 			if (!g) {
-				const downGroup = svgEl('g', { class: 'cb-topo-fdir is-down' });
-				const upGroup = svgEl('g', { class: 'cb-topo-fdir is-up' });
-				const fw = svgEl('g', { class: 'cb-topo-fwire' });
-				fw.appendChild(downGroup);
-				fw.appendChild(upGroup);
 				g = this.wireMap[w.key] = {
 					base: svgEl('path', { class: 'cb-topo-wire' }),
-					fw,
 					dirs: {
-						down: { group: downGroup, paths: [], anims: [], d: null, rate: 0 },
-						up: { group: upGroup, paths: [], anims: [], d: null, rate: 0 }
+						down: { pos: -1, rate: 0, targetRate: 0, op: 0, targetOp: 0, active: false, phaseFrac: (wIdx * 0.37) % 1 },
+						up: { pos: -1, rate: 0, targetRate: 0, op: 0, targetOp: 0, active: false, phaseFrac: ((wIdx * 0.37) + 0.5) % 1 }
 					},
-					dots: [], anims: [], d: null, samples: [], len: 0, tier: 0, start: null, end: null
+					d: null, arc: null, spec: null, len: 0, tier: 0, active: false, start: null, end: null
 				};
 				this.wireLayer.appendChild(g.base);
-				this.beamLayer.appendChild(g.fw);
 			}
 			const geom = w.extraIdx != null
 				? C.topologyWires.extraLine(rectOf(w.from), rectOf(w.to), w.extraIdx)
@@ -1632,35 +1825,30 @@
 			if (g.d !== geom.d) {
 				g.base.setAttribute('d', geom.d);
 				g.d = geom.d;
-				const rs = C.topologyWires.resample(geom.pts, 8);
-				g.samples = rs.pts;
-				let exactLen = rs.len;
-				if (typeof g.base.getTotalLength === 'function') {
-					try {
-						const tl = g.base.getTotalLength();
-						if (finite(tl) && tl > 0) exactLen = tl;
-					}
-					catch (e) { /* ignore */ }
-				}
-				g.len = exactLen;
+				const arc = buildArc(geom.pts);
+				g.arc = arc;
+				g.len = arc.len;
+				g.spec = C.topologyWires.beamSpec(arc.len);
 				g.start = geom.pts.length ? geom.pts[0] : null;
 				g.end = geom.pts.length ? geom.pts[geom.pts.length - 1] : null;
+				// Preserve continuous flow phase on geometry resize without jarring teleport
+				if (g.dirs.down.pos >= 0) g.dirs.down.pos = g.dirs.down.pos % g.spec.period;
+				if (g.dirs.up.pos >= 0) g.dirs.up.pos = g.dirs.up.pos % g.spec.period;
 			}
 			const active = C.topologyWires.flowRate(w.down) > 0 || C.topologyWires.flowRate(w.up) > 0;
-			addPin(g.start, w.color, active, w.from === this.nodes.router);
-			addPin(g.end, w.color, active, w.to === this.nodes.router);
+			addPin(g.start, w.color, active, w.from === this.nodes.router, w.key);
+			addPin(g.end, w.color, active, w.to === this.nodes.router, w.key);
 		});
 		Object.keys(this.wireMap).forEach((k) => {
 			if (seen[k]) return;
 			const g = this.wireMap[k];
-			this.clearDots(g);
 			if (g.base.parentNode) g.base.parentNode.removeChild(g.base);
-			if (g.fw.parentNode) g.fw.parentNode.removeChild(g.fw);
 			delete this.wireMap[k];
 		});
-		const pinSig = Array.from(pins.entries()).map(([k, p]) => k + ':' + p.color + ':' + (p.active ? 1 : 0)).join('|');
+		const pinSig = Array.from(pins.entries()).map(([k, p]) => k + ':' + p.color + ':' + p.wires.join(',')).join('|');
 		if (pinSig !== this.pinKey) {
 			this.pinKey = pinSig;
+			this.pinItems = [];
 			while (this.pinLayer.firstChild) this.pinLayer.removeChild(this.pinLayer.firstChild);
 			pins.forEach((p) => {
 				const c = svgEl('circle', {
@@ -1671,59 +1859,40 @@
 				});
 				c.style.setProperty('--c', p.color);
 				this.pinLayer.appendChild(c);
+				this.pinItems.push({ el: c, wires: p.wires });
 			});
 		}
 		this._laidOut = true;
 		this.paintWireState(list);
 	};
 
-	TopologyPanel.prototype.syncDirBeam = function (g, dirKey, bps, isMain, wIdx, still) {
-		const ds = g.dirs[dirKey];
-		const isUp = dirKey === 'up';
-		const rate = C.topologyWires.flowRate(bps);
-		if (rate > 0 && !still && g.d && g.len >= 12 && typeof g.base.animate === 'function') {
-			const op = C.topologyWires.flowOpacity(bps);
-			if (ds.d !== g.d) {
-				this.clearDir(ds);
-				ds.d = g.d;
-				const sp = C.topologyWires.beamSpec(g.len);
-				const phase = sp.duration * (((wIdx * 0.37) + (isUp ? 0.5 : 0)) % 1);
-				const layers = [
-					{ cls: 'cb-topo-beam cb-topo-beam-glow', len: sp.glowLen },
-					{ cls: 'cb-topo-beam cb-topo-beam-tail', len: sp.beamLen },
-					{ cls: 'cb-topo-beam cb-topo-beam-head', len: sp.headLen }
-				];
-				layers.forEach((ly) => {
-					const p = svgEl('path', {
-						class: ly.cls + (isMain ? ' is-main' : ''),
-						d: g.d,
-						'stroke-dasharray': ly.len + ' ' + Math.max(1, sp.period - ly.len)
-					});
-					const startOff = isUp ? +(sp.period - (g.len + sp.capPad)).toFixed(2) : (ly.len + sp.capPad);
-					const endOff = isUp ? +(startOff + sp.period).toFixed(2) : +(startOff - sp.period).toFixed(2);
-					ds.group.appendChild(p);
-					const anim = p.animate(
-						[{ strokeDashoffset: startOff }, { strokeDashoffset: endOff }],
-						{ duration: sp.duration, iterations: Infinity, easing: 'linear' }
-					);
-					anim.playbackRate = rate;
-					anim.currentTime = phase;
-					ds.paths.push(p);
-					ds.anims.push(anim);
-				});
-				ds.rate = rate;
+	TopologyPanel.prototype.ensurePalette = function () {
+		const root = document.documentElement;
+		const dark = !!(root && root.getAttribute && root.getAttribute('data-darkmode') === 'true');
+		const dpr = this._canvasDpr || 1;
+		const key = (dark ? 'd' : 'l') + ':' + dpr;
+		if (this._paletteKey === key && this._palette) return this._palette;
+		let dnStr = '', upStr = '';
+		if (typeof window.getComputedStyle === 'function' && root) {
+			try {
+				const cs = window.getComputedStyle(root);
+				dnStr = cs.getPropertyValue('--cb-blue');
+				upStr = cs.getPropertyValue('--cb-purple');
 			}
-			else if (Math.abs(ds.rate - rate) > 0.005) {
-				ds.anims.forEach((a) => { a.playbackRate = rate; });
-				ds.rate = rate;
-			}
-			ds.group.style.setProperty('--flow-op', String(op));
-			ds.group.classList.add('is-on');
-			return true;
+			catch (e) { /* fallback */ }
 		}
-		ds.group.classList.remove('is-on');
-		this.clearDir(ds);
-		return false;
+		const fb = dark ? FALLBACK_RGB_DARK : FALLBACK_RGB_LIGHT;
+		const downRgb = parseCssRgb(dnStr, fb.down);
+		const upRgb = parseCssRgb(upStr, fb.up);
+		this._paletteKey = key;
+		this._palette = {
+			dark,
+			downRgb,
+			upRgb,
+			downSprite: makePhotonSprite(downRgb, dark, dpr),
+			upSprite: makePhotonSprite(upRgb, dark, dpr)
+		};
+		return this._palette;
 	};
 
 	TopologyPanel.prototype.paintWireState = function (list) {
@@ -1733,48 +1902,159 @@
 			return;
 		}
 		const still = isReducedMotion() || document.hidden;
-		(list || this.wireList()).forEach((w, wIdx) => {
+		let anyFlow = false;
+		(list || this.wireList()).forEach((w) => {
 			const g = this.wireMap[w.key];
 			if (!g) return;
-			const active = C.topologyWires.flowRate(w.down) > 0 || C.topologyWires.flowRate(w.up) > 0;
+			const dnRate = C.topologyWires.flowRate(w.down);
+			const upRate = C.topologyWires.flowRate(w.up);
+			const active = dnRate > 0 || upRate > 0;
+			g.active = active;
 			g.base.setAttribute('class', 'cb-topo-wire' + (w.main ? ' is-main' : '') + (active ? ' is-active' : ''));
 			g.base.style.setProperty('--c', w.color);
-			const downOn = this.syncDirBeam(g, 'down', w.down, w.main, wIdx, still);
-			const upOn = this.syncDirBeam(g, 'up', w.up, w.main, wIdx, still);
-			g.dots = g.dirs.down.paths.concat(g.dirs.up.paths);
-			g.anims = g.dirs.down.anims.concat(g.dirs.up.anims);
-			g.dotsFor = g.dirs.down.d || g.dirs.up.d || null;
-			g.tier = (downOn || upOn) ? C.topologyWires.speedTier(w.bps) : 0;
-			g.fw.classList.toggle('is-on', downOn || upOn);
+			const updateDir = (ds, rate, bps) => {
+				if (rate > 0 && !still && g.arc && g.len >= 12 && g.spec) {
+					ds.targetRate = rate;
+					ds.targetOp = C.topologyWires.flowOpacity(bps);
+					if (ds.pos < 0) ds.pos = g.spec.period * ds.phaseFrac;
+					if (!(ds.rate > 0)) ds.rate = rate;
+					ds.active = true;
+					anyFlow = true;
+				}
+				else {
+					ds.targetRate = 0;
+					ds.targetOp = 0;
+					ds.active = false;
+					if (still) {
+						ds.rate = 0;
+						ds.op = 0;
+					}
+					else if (ds.op > 0.005) anyFlow = true;
+				}
+			};
+			updateDir(g.dirs.down, dnRate, w.down);
+			updateDir(g.dirs.up, upRate, w.up);
+			g.tier = (active && !still) ? C.topologyWires.speedTier(w.bps) : 0;
 		});
-	};
-
-	TopologyPanel.prototype.clearDir = function (ds) {
-		ds.anims.forEach((a) => { try { a.cancel(); } catch (e) { /* ignore */ } });
-		ds.paths.forEach((p) => { if (p.parentNode) p.parentNode.removeChild(p); });
-		ds.anims = [];
-		ds.paths = [];
-		ds.d = null;
-		ds.rate = 0;
-	};
-
-	TopologyPanel.prototype.clearDots = function (g) {
-		if (g.dirs) {
-			g.dirs.down.group.classList.remove('is-on');
-			g.dirs.up.group.classList.remove('is-on');
-			this.clearDir(g.dirs.down);
-			this.clearDir(g.dirs.up);
+		for (let i = 0; i < this.pinItems.length; i++) {
+			const pi = this.pinItems[i];
+			let pinOn = false;
+			for (let j = 0; j < pi.wires.length; j++) {
+				const wg = this.wireMap[pi.wires[j]];
+				if (wg && wg.active) { pinOn = true; break; }
+			}
+			pi.el.classList.toggle('is-active', pinOn);
 		}
-		g.anims = [];
-		g.dots = [];
-		g.dotsFor = null;
+		if (still || !anyFlow || !this.ctx) {
+			this.stopLoop(true);
+		}
+		else {
+			this.startLoop();
+		}
+	};
+
+	TopologyPanel.prototype.clearCanvas = function () {
+		if (!this.ctx) return;
+		this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+		this.ctx.clearRect(0, 0, this.canvas.width || 0, this.canvas.height || 0);
+	};
+
+	TopologyPanel.prototype.startLoop = function () {
+		if (this._destroyed || this.flowRaf || !this.ctx || typeof window.requestAnimationFrame !== 'function') return;
+		this._lastFrame = 0;
+		const tick = (now) => {
+			this.flowRaf = 0;
+			if (this._destroyed || !this._laidOut || !this.stage.isConnected || document.hidden || isReducedMotion()) {
+				this.clearCanvas();
+				return;
+			}
+			const tNow = finite(now) ? now : Date.now();
+			const dt = this._lastFrame ? Math.min(0.05, Math.max(0, (tNow - this._lastFrame) / 1000)) : (1 / 60);
+			this._lastFrame = tNow;
+			const stillAlive = this.renderFlowFrame(dt);
+			if (stillAlive && !this._destroyed)
+				this.flowRaf = window.requestAnimationFrame(tick);
+		};
+		this.flowRaf = window.requestAnimationFrame(tick);
+	};
+
+	TopologyPanel.prototype.renderFlowFrame = function (dt) {
+		const ctx = this.ctx;
+		if (!ctx || !(this._canvasW > 0) || !(this._canvasH > 0)) return false;
+		const pal = this.ensurePalette();
+		const dpr = this._canvasDpr || 1;
+		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		ctx.globalCompositeOperation = pal.dark ? 'lighter' : 'source-over';
+
+		const velLerp = Math.min(1, dt * 4.5);
+		const opLerp = Math.min(1, dt * 8);
+		let alive = false;
+		const keys = Object.keys(this.wireMap);
+		for (let i = 0; i < keys.length; i++) {
+			const g = this.wireMap[keys[i]];
+			if (!g || !g.arc || !g.spec || !(g.len >= 12)) continue;
+			const sp = g.spec;
+			const baseVel = sp.period / (sp.duration / 1000);
+			for (let dIdx = 0; dIdx < 2; dIdx++) {
+				const isUp = dIdx === 1;
+				const ds = isUp ? g.dirs.up : g.dirs.down;
+				if (ds.targetRate > 0) {
+					ds.rate += (ds.targetRate - ds.rate) * velLerp;
+				}
+				ds.op += (ds.targetOp - ds.op) * opLerp;
+				if (ds.targetOp === 0 && ds.op < 0.008) {
+					ds.op = 0;
+					ds.rate = 0;
+					continue;
+				}
+				if (ds.op > 0.005 || ds.targetOp > 0) {
+					alive = true;
+					const stepRate = ds.rate > 0 ? ds.rate : ds.targetRate;
+					if (stepRate > 0) {
+						if (ds.pos < 0) ds.pos = sp.period * ds.phaseFrac;
+						ds.pos = (ds.pos + baseVel * stepRate * dt) % sp.period;
+					}
+					const sHead = isUp ? (g.len + 4 - ds.pos) : (ds.pos - 4);
+					drawComet(
+						ctx, g.arc, sHead, sp.beamLen, isUp,
+						isUp ? pal.upRgb : pal.downRgb,
+						isUp ? pal.upSprite : pal.downSprite,
+						ds.op, pal.dark
+					);
+				}
+			}
+		}
+		ctx.globalAlpha = 1;
+		ctx.globalCompositeOperation = 'source-over';
+		return alive;
+	};
+
+	TopologyPanel.prototype.stopLoop = function (clear) {
+		if (this.flowRaf && typeof window.cancelAnimationFrame === 'function')
+			window.cancelAnimationFrame(this.flowRaf);
+		this.flowRaf = 0;
+		this._lastFrame = 0;
+		if (clear !== false) this.clearCanvas();
 	};
 
 	TopologyPanel.prototype.stopFlows = function () {
+		this.stopLoop(true);
 		Object.keys(this.wireMap).forEach((k) => {
 			const g = this.wireMap[k];
-			g.fw.classList.remove('is-on');
-			this.clearDots(g);
+			if (g.dirs) {
+				g.dirs.down.targetRate = 0;
+				g.dirs.down.targetOp = 0;
+				g.dirs.down.rate = 0;
+				g.dirs.down.op = 0;
+				g.dirs.down.active = false;
+				g.dirs.up.targetRate = 0;
+				g.dirs.up.targetOp = 0;
+				g.dirs.up.rate = 0;
+				g.dirs.up.op = 0;
+				g.dirs.up.active = false;
+			}
 			g.tier = 0;
 		});
 	};

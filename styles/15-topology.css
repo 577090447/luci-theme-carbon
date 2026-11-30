@@ -86,6 +86,14 @@
 	overflow: visible;
 	pointer-events: none;
 }
+.cb-topo-flows {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	z-index: 1;
+	pointer-events: none;
+}
 
 .cb-topo-wire {
 	fill: none;
@@ -99,36 +107,6 @@
 .cb-topo-wire.is-main { stroke-width: 1.75; }
 .cb-topo-wire.is-active { stroke: var(--c, var(--cb-accent)); stroke-opacity: .3; }
 :root[data-darkmode="true"] .cb-topo-wire.is-active { stroke-opacity: .36; }
-
-/* Curved bidirectional optical-fiber flow beams (down=blue forward, up=purple reverse) */
-.cb-topo-fwire {
-	opacity: 0;
-	transition: opacity .32s var(--cb-ease);
-}
-.cb-topo-fwire.is-on { opacity: 1; }
-.cb-topo-fdir {
-	opacity: 0;
-	transition: opacity .32s var(--cb-ease);
-}
-.cb-topo-fdir.is-on { opacity: var(--flow-op, 1); }
-.cb-topo-fdir.is-down { --c: var(--cb-blue); }
-.cb-topo-fdir.is-up { --c: var(--cb-purple); }
-.cb-topo-beam {
-	fill: none;
-	stroke: var(--c, var(--cb-accent));
-	stroke-linecap: round;
-	stroke-linejoin: round;
-}
-.cb-topo-beam-glow { stroke-width: 5.5; stroke-opacity: .16; }
-.cb-topo-beam-tail { stroke-width: 2; stroke-opacity: .42; }
-.cb-topo-beam-head { stroke-width: 2.2; stroke-opacity: .92; }
-.cb-topo-beam-head.is-main { stroke-width: 2.4; }
-:root[data-darkmode="true"] .cb-topo-beam-glow { stroke-width: 6; stroke-opacity: .22; }
-:root[data-darkmode="true"] .cb-topo-beam-tail { stroke-opacity: .5; }
-:root[data-darkmode="true"] .cb-topo-beam-head {
-	stroke: color-mix(in srgb, var(--c, var(--cb-accent)) 78%, #ffffff);
-	stroke-opacity: .96;
-}
 
 .cb-topo-pin {
 	fill: var(--cb-card-solid);
@@ -616,7 +594,7 @@ button.cb-topo-node:active { transform: scale(.985); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.cb-topo-beam-layer { display: none; }
+	.cb-topo-flows { display: none; }
 	.cb-card.cb-card-flash,
 	.cb-dash.cb-dash-live > .cb-card.cb-card-flash { animation: none; }
 }

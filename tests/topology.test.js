@@ -14,7 +14,8 @@ function createEnv({
 	reducedMotion = false,
 	hasResizeObserver = true,
 	customLogoSrc = null,
-	hasAnimate = true
+	hasAnimate = true,
+	hasCanvas = true
 } = {}) {
 	const topoSrc = fs.readFileSync(topoPath, 'utf8');
 	const state = { reducedMotion: !!reducedMotion, hidden: false };
@@ -23,7 +24,9 @@ function createEnv({
 	const rafQueue = new Map();
 	const resizeObservers = [];
 	const animations = [];
+	const canvasOps = [];
 	let rafSeq = 0;
+	let rafClock = 100;
 
 	const addListener = (map, type, fn) => {
 		if (typeof fn !== 'function') return;
@@ -185,6 +188,38 @@ function createEnv({
 			}
 		};
 
+		if (hasCanvas && !ns && String(tag || '').toLowerCase() === 'canvas') {
+			el.width = 0;
+			el.height = 0;
+			let ctx2d = null;
+			el.getContext = function (kind) {
+				if (kind !== '2d') return null;
+				if (!ctx2d) {
+					ctx2d = {
+						globalAlpha: 1,
+						globalCompositeOperation: 'source-over',
+						lineCap: 'butt',
+						lineJoin: 'miter',
+						lineWidth: 1,
+						strokeStyle: '#000',
+						fillStyle: '#000',
+						setTransform() {},
+						scale() {},
+						clearRect(x, y, w, h) { canvasOps.push({ el, op: 'clearRect', w, h }); },
+						createRadialGradient() { return { addColorStop() {} }; },
+						fillRect() {},
+						beginPath() {},
+						arc() {},
+						fill() {},
+						moveTo() {},
+						lineTo() {},
+						stroke() { canvasOps.push({ el, op: 'stroke', strokeStyle: this.strokeStyle, lineWidth: this.lineWidth, alpha: this.globalAlpha }); },
+						drawImage(img, x, y, w, h) { canvasOps.push({ el, op: 'drawImage', x, y, w, h, alpha: this.globalAlpha }); }
+					};
+				}
+				return ctx2d;
+			};
+		}
 		if (hasAnimate) {
 			el.animate = function (kf, opts) {
 				const anim = {
@@ -293,15 +328,17 @@ function createEnv({
 		rafQueue,
 		resizeObservers,
 		animations,
+		canvasOps,
 		setCustomLogo,
 		setReducedMotion(val) {
 			state.reducedMotion = !!val;
 			dispatchFrom(rmListeners, 'change', { type: 'change', matches: state.reducedMotion });
 		},
-		flushRaf() {
+		flushRaf(stepMs = 16) {
 			const batch = Array.from(rafQueue.entries());
 			rafQueue.clear();
-			batch.forEach(([, cb]) => cb(0));
+			rafClock += stepMs;
+			batch.forEach(([, cb]) => cb(rafClock));
 		}
 	};
 }
@@ -1844,18 +1881,22 @@ test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motio
 	assert.equal(rafQueue.size, 1, 'render schedules wire layout on rAF');
 	env.flushRaf();
 	assert.equal(panel.svg.getAttribute('viewBox'), '0 0 800 320');
+	assert.equal(panel.canvas.width, 800);
+	assert.equal(panel.canvas.height, 320);
 	assert.ok(panel.wireMap.gw.base.getAttribute('d').startsWith('M180.0'));
 	assert.ok(panel.wireMap.gw.base.classList.contains('is-main'));
 	assert.ok(panel.wireMap.gw.base.classList.contains('is-active'));
-	assert.ok(panel.wireMap.gw.fw.classList.contains('is-on'));
-	assert.ok(panel.wireMap.gw.dots.length >= 1, 'active wire spawns WAAPI flow dots');
+	assert.equal(panel.wireMap.gw.dirs.down.active, true);
+	assert.equal(panel.wireMap.gw.dirs.up.active, true);
+	assert.ok(panel.flowRaf > 0, 'active wires start single shared canvas rAF loop');
 	assert.equal(panel.wireMap.gw.tier, 2);
-	assert.equal(panel.wireMap['r:radio0'].dots.length, 0, 'idle wire has no animated dots');
+	assert.equal(panel.wireMap['r:radio0'].dirs.down.active, false, 'idle wire has no active download flow');
+	assert.equal(panel.wireMap['r:radio0'].dirs.up.active, false, 'idle wire has no active upload flow');
 
-	// Upgrading speed smoothly scales down & up playbackRates in-place without recreating beam paths
-	const initialDots = panel.wireMap.gw.dots.slice();
-	const prevDownRate = panel.wireMap.gw.dirs.down.anims[0].playbackRate;
-	const prevUpRate = panel.wireMap.gw.dirs.up.anims[0].playbackRate;
+	// Upgrading speed updates targets in-place with zero wire redraw reflow and smooth velocity easing
+	const prevDownRate = panel.wireMap.gw.dirs.down.targetRate;
+	const prevUpRate = panel.wireMap.gw.dirs.up.targetRate;
+	const posBefore = panel.wireMap.gw.dirs.down.pos;
 	assert.equal(prevDownRate, C.topologyWires.flowRate(2000000));
 	assert.equal(prevUpRate, C.topologyWires.flowRate(500000));
 	assert.ok(prevDownRate > prevUpRate, 'faster download runs faster than slower upload on same wire');
@@ -1868,52 +1909,55 @@ test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motio
 		])
 	});
 	panel.render(mFast);
-	env.flushRaf();
+	assert.equal(panel.wireRaf, 0, 'steady-structure poll updates flow targets without scheduling layout reflow');
 	assert.equal(panel.wireMap.gw.tier, 3);
-	assert.deepEqual(panel.wireMap.gw.dots, initialDots, 'speed change reuses existing beam path elements');
-	assert.equal(panel.wireMap.gw.dirs.down.anims[0].playbackRate, C.topologyWires.flowRate(20000000));
-	assert.equal(panel.wireMap.gw.dirs.up.anims[0].playbackRate, C.topologyWires.flowRate(5000000));
-	assert.ok(panel.wireMap.gw.dirs.down.anims[0].playbackRate > prevDownRate, 'higher download speed accelerates download beam');
-	assert.ok(panel.wireMap.gw.dirs.up.anims[0].playbackRate > prevUpRate, 'higher upload speed accelerates upload beam');
+	assert.equal(panel.wireMap.gw.dirs.down.pos, posBefore, 'speed update preserves exact continuous phase without jumping');
+	assert.equal(panel.wireMap.gw.dirs.down.targetRate, C.topologyWires.flowRate(20000000));
+	assert.equal(panel.wireMap.gw.dirs.up.targetRate, C.topologyWires.flowRate(5000000));
+	// Stepping frames smoothly eases velocity upward and advances photon positions
+	env.flushRaf(16);
+	env.flushRaf(32);
+	assert.ok(panel.wireMap.gw.dirs.down.rate > prevDownRate, 'download beam velocity smoothly accelerates toward higher speed');
+	assert.ok(panel.wireMap.gw.dirs.up.rate > prevUpRate, 'upload beam velocity smoothly accelerates toward higher speed');
+	assert.notEqual(panel.wireMap.gw.dirs.down.pos, posBefore, 'canvas frame advances comet position smoothly');
 
-	// visibilitychange -> hidden stops all flows; visible restores them
+	// visibilitychange -> hidden stops canvas loop cleanly; visible restores it
 	state.hidden = true;
 	document.dispatchEvent({ type: 'visibilitychange' });
-	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), false);
-	assert.equal(panel.wireMap.gw.dots.length, 0);
-	assert.ok(animations.every((a) => a.cancelled), 'hiding tab cancels all active WAAPI animations');
+	assert.equal(panel.flowRaf, 0, 'hiding tab cancels canvas rAF loop');
+	assert.equal(panel.wireMap.gw.dirs.down.active, false);
 
 	state.hidden = false;
 	document.dispatchEvent({ type: 'visibilitychange' });
-	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), true);
-	assert.ok(panel.wireMap.gw.dots.length >= 1, 'showing tab restores WAAPI flow dots');
+	assert.ok(panel.flowRaf > 0, 'showing tab restarts canvas rAF loop');
+	assert.equal(panel.wireMap.gw.dirs.down.active, true);
 
-	// prefers-reduced-motion suppresses flow animations
+	// prefers-reduced-motion suppresses flow loop cleanly
 	state.reducedMotion = true;
 	panel.paintWireState();
-	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), false);
-	assert.equal(panel.wireMap.gw.dots.length, 0);
+	assert.equal(panel.flowRaf, 0);
+	assert.equal(panel.wireMap.gw.dirs.down.active, false);
 
 	// Restore motion, start flows, queue a rAF via ResizeObserver, then destroy()
 	state.reducedMotion = false;
 	panel.paintWireState();
-	assert.ok(panel.wireMap.gw.dots.length >= 1);
+	assert.ok(panel.flowRaf > 0);
 	resizeObservers[0].trigger();
-	assert.equal(rafQueue.size, 1, 'ResizeObserver schedules wire redraw');
+	assert.ok(panel.wireRaf > 0, 'ResizeObserver schedules wire redraw');
 
 	panel.destroy();
 	assert.equal(panel.wireRaf, 0);
-	assert.equal(rafQueue.size, 0, 'destroy cancels pending rAF');
+	assert.equal(panel.flowRaf, 0);
+	assert.equal(rafQueue.size, 0, 'destroy cancels all pending rAFs');
 	assert.equal(resizeObservers[0].disconnected, true, 'destroy disconnects ResizeObserver');
 	assert.equal((docListeners.get('visibilitychange') || new Set()).size, 0, 'destroy removes visibilitychange listener');
-	assert.equal(panel.wireMap.gw.dots.length, 0, 'destroy clears flow dots');
-	assert.ok(animations.every((a) => a.cancelled), 'destroy cancels all flow animations');
+	assert.equal(panel.wireMap.gw.dirs.down.active, false, 'destroy clears active flows');
 
 	// Idempotent second destroy()
 	assert.doesNotThrow(() => panel.destroy());
 
-	// Fallback path when ResizeObserver is unavailable -> window resize listener registered & removed cleanly
-	const fallbackEnv = createEnv({ hasResizeObserver: false, hasAnimate: false });
+	// Fallback path when ResizeObserver & Canvas 2D are unavailable -> static SVG wires still render cleanly
+	const fallbackEnv = createEnv({ hasResizeObserver: false, hasAnimate: false, hasCanvas: false });
 	const fallbackPanel = new fallbackEnv.C.TopologyPanel();
 	fallbackEnv.document.body.appendChild(fallbackPanel.el);
 	assert.equal((fallbackEnv.winListeners.get('resize') || new Set()).size, 1);
@@ -1923,8 +1967,8 @@ test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motio
 	fallbackPanel.nodes.gw._rect = { left: 0, top: 20, width: 150, height: 60 };
 	fallbackPanel.nodes.router._rect = { left: 240, top: 20, width: 150, height: 60 };
 	fallbackPanel.nodes.wired._rect = { left: 450, top: 20, width: 150, height: 60 };
-	assert.doesNotThrow(() => fallbackEnv.flushRaf(), 'draws static SVG wires cleanly when WAAPI animate() is unavailable');
-	assert.equal(fallbackPanel.wireMap.gw.dots.length, 0);
+	assert.doesNotThrow(() => fallbackEnv.flushRaf(), 'draws static SVG wires cleanly when Canvas 2D is unavailable');
+	assert.equal(fallbackPanel.flowRaf, 0);
 	assert.ok(fallbackPanel.wireMap.gw.base.classList.contains('is-active'));
 	fallbackPanel.destroy();
 	assert.equal((fallbackEnv.winListeners.get('resize') || new Set()).size, 0, 'destroy removes window resize fallback listener');
@@ -1934,7 +1978,7 @@ test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motio
 
 test('TopologyPanel guards detached or zero-sized stage on visibilitychange and recovers after background-tab render', () => {
 	const env = createEnv({ hasResizeObserver: true });
-	const { C, document, state, rafQueue, animations } = env;
+	const { C, document, state } = env;
 	const panel = new C.TopologyPanel();
 	document.body.appendChild(panel.el);
 
@@ -1957,32 +2001,30 @@ test('TopologyPanel guards detached or zero-sized stage on visibilitychange and 
 		panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
 	};
 
-	// 1. Render while attached & sized -> animations start
+	// 1. Render while attached & sized -> canvas loop starts
 	panel.render(m);
 	setSizedRects();
 	env.flushRaf();
-	assert.ok(panel.wireMap.gw.dots.length >= 1);
+	assert.ok(panel.flowRaf > 0);
 
-	// 2. Detach stage -> visibilitychange (hidden: false) must NOT spawn new WAAPI animations
+	// 2. Detach stage -> visibilitychange (hidden: false) must NOT run flow loop
 	document.body.removeChild(panel.el);
 	assert.equal(panel.stage.isConnected, false);
-	const beforeDetached = animations.length;
 	state.hidden = false;
 	document.dispatchEvent({ type: 'visibilitychange' });
 	env.flushRaf();
-	assert.equal(animations.length, beforeDetached, 'detached stage never spawns animations on visibilitychange');
-	assert.equal(panel.wireMap.gw.dots.length, 0);
+	assert.equal(panel.flowRaf, 0, 'detached stage never runs flow loop on visibilitychange');
+	assert.equal(panel.wireMap.gw.dirs.down.active, false);
 
-	// 3. Re-attach with zero-sized stage (0x0) -> visibilitychange must NOT spawn animations
+	// 3. Re-attach with zero-sized stage (0x0) -> visibilitychange must NOT run flow loop
 	document.body.appendChild(panel.el);
 	panel.stage._rect = { left: 0, top: 0, width: 0, height: 0 };
 	panel.drawWires();
-	const beforeZero = animations.length;
 	state.hidden = false;
 	document.dispatchEvent({ type: 'visibilitychange' });
 	env.flushRaf();
-	assert.equal(animations.length, beforeZero, 'zero-sized stage never spawns animations on visibilitychange');
-	assert.equal(panel.wireMap.gw.dots.length, 0);
+	assert.equal(panel.flowRaf, 0, 'zero-sized stage never runs flow loop on visibilitychange');
+	assert.equal(panel.wireMap.gw.dirs.down.active, false);
 	panel.destroy();
 
 	// 4. Background-tab initial render (hidden: true, 0x0) followed by tab reveal (hidden: false, sized)
@@ -1997,7 +2039,7 @@ test('TopologyPanel guards detached or zero-sized stage on visibilitychange and 
 	}));
 	bgPanel.stage._rect = { left: 0, top: 0, width: 0, height: 0 };
 	bgEnv.flushRaf();
-	assert.equal(bgEnv.animations.length, 0, 'background-tab 0x0 render spawns no animations');
+	assert.equal(bgPanel.flowRaf, 0, 'background-tab 0x0 render does not start flow loop');
 
 	// Tab becomes visible and browser lays out non-zero geometry
 	bgEnv.state.hidden = false;
@@ -2011,14 +2053,14 @@ test('TopologyPanel guards detached or zero-sized stage on visibilitychange and 
 	bgEnv.document.dispatchEvent({ type: 'visibilitychange' });
 	assert.equal(bgEnv.rafQueue.size, 1, 'visibilitychange schedules wire layout after background-tab render');
 	bgEnv.flushRaf();
-	assert.ok(bgPanel.wireMap.gw.dots.length >= 1, 'revealed tab lays out wires and starts flow dots cleanly');
+	assert.ok(bgPanel.flowRaf > 0, 'revealed tab lays out wires and starts flow loop cleanly');
 	assert.equal(bgPanel.svg.getAttribute('viewBox'), '0 0 800 300');
 	bgPanel.destroy();
 });
 
 test('TopologyPanel is a strict no-op after destroy() and cleans up matchMedia change listener', () => {
 	const env = createEnv({ hasResizeObserver: true });
-	const { C, document, rmListeners, rafQueue, animations } = env;
+	const { C, document, rmListeners, rafQueue } = env;
 	const panel = new C.TopologyPanel();
 	document.body.appendChild(panel.el);
 
@@ -2038,20 +2080,20 @@ test('TopologyPanel is a strict no-op after destroy() and cleans up matchMedia c
 	panel.nodes.radios[2].el._rect = { left: 580, top: 180, width: 200, height: 50 };
 	panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
 	env.flushRaf();
-	assert.ok(panel.wireMap.gw.dots.length >= 1);
+	assert.ok(panel.flowRaf > 0);
 
 	// Live prefers-reduced-motion change event stops & restores flows immediately
 	env.setReducedMotion(true);
-	assert.equal(panel.wireMap.gw.dots.length, 0, 'matchMedia change stops flows immediately');
+	assert.equal(panel.flowRaf, 0, 'matchMedia change stops flows immediately');
 	env.setReducedMotion(false);
-	assert.ok(panel.wireMap.gw.dots.length >= 1, 'matchMedia change restores flows immediately');
+	assert.ok(panel.flowRaf > 0, 'matchMedia change restores flows immediately');
 
 	panel.destroy();
 	assert.equal((rmListeners.get('change') || new Set()).size, 0, 'destroy removes matchMedia change listener');
 	assert.equal(panel.wireRaf, 0);
+	assert.equal(panel.flowRaf, 0);
 	assert.equal(rafQueue.size, 0);
 
-	const animCount = animations.length;
 	const prevCountText = panel.countEl.textContent;
 	const nextModel = samplePanelModel(C.topologyModel, { extraWan: false, tunnel: false, uptime: 9999 });
 	nextModel.totalDevices = 99;
@@ -2064,7 +2106,7 @@ test('TopologyPanel is a strict no-op after destroy() and cleans up matchMedia c
 	});
 	assert.equal(rafQueue.size, 0, 'post-destroy calls never schedule rAF');
 	assert.equal(panel.wireRaf, 0);
-	assert.equal(animations.length, animCount, 'post-destroy calls never start WAAPI animations');
+	assert.equal(panel.flowRaf, 0, 'post-destroy calls never restart canvas flow loop');
 	assert.equal(panel.countEl.textContent, prevCountText, 'post-destroy render does not mutate DOM');
 });
 
@@ -2177,9 +2219,9 @@ test('TopologyPanel treats XSS-like strings in hostname, ssid, iface and port as
 	panel.destroy();
 });
 
-test('TopologyPanel emits curved SVG beam WAAPI keyframes and recreates beams when ResizeObserver geometry changes', () => {
+test('TopologyPanel draws smooth Canvas 2D optical comets and preserves continuous phase across ResizeObserver geometry changes', () => {
 	const env = createEnv({ hasResizeObserver: true });
-	const { C, document, resizeObservers, animations } = env;
+	const { C, document, resizeObservers, canvasOps } = env;
 	const panel = new C.TopologyPanel();
 	document.body.appendChild(panel.el);
 
@@ -2201,53 +2243,35 @@ test('TopologyPanel emits curved SVG beam WAAPI keyframes and recreates beams wh
 	panel.nodes.radios[1].el._rect = { left: 580, top: 90, width: 200, height: 80 };
 	panel.nodes.radios[2].el._rect = { left: 580, top: 180, width: 200, height: 50 };
 	panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
-	env.flushRaf();
-
-	assert.ok(animations.length > 0, 'WAAPI animations created for active curved fiber beams');
-	assert.equal(panel.wireMap.gw.dirs.down.paths.length, 3, 'download renders 3 layered SVG beam paths (glow, tail, head)');
-	assert.equal(panel.wireMap.gw.dirs.up.paths.length, 3, 'upload renders 3 layered SVG beam paths (glow, tail, head)');
-	assert.equal(panel.wireMap.gw.dots.length, 6, 'full-duplex wire combines 3 download + 3 upload beam paths');
+	env.flushRaf(); // layout wires
 	assert.ok(panel.pinLayer.children.length >= 4, 'terminal anchor pins rendered at wire endpoints');
-	panel.wireMap.gw.dirs.down.anims.forEach((a) => {
-		assert.equal(a.keyframes.length, 2);
-		a.keyframes.forEach((frame) => {
-			assert.deepEqual(Object.keys(frame), ['strokeDashoffset'], 'download beam animates only strokeDashoffset');
-		});
-		assert.ok(a.keyframes[0].strokeDashoffset > a.keyframes[1].strokeDashoffset, 'download beam sweeps forward (from -> to)');
-	});
-	panel.wireMap.gw.dirs.up.anims.forEach((a) => {
-		assert.equal(a.keyframes.length, 2);
-		a.keyframes.forEach((frame) => {
-			assert.deepEqual(Object.keys(frame), ['strokeDashoffset'], 'upload beam animates only strokeDashoffset');
-		});
-		assert.ok(a.keyframes[0].strokeDashoffset < a.keyframes[1].strokeDashoffset, 'upload beam sweeps in reverse (to -> from)');
-	});
+	assert.ok(panel.flowRaf > 0, 'canvas loop scheduled for active bidirectional wires');
+	assert.equal(panel.wireMap.gw.dirs.down.active, true);
+	assert.equal(panel.wireMap.gw.dirs.up.active, true);
+
+	// Step several canvas frames to verify continuous smooth stroke + sprite draws without SVG animations
+	canvasOps.length = 0;
+	for (let i = 0; i < 4; i++) env.flushRaf(16);
+	assert.ok(canvasOps.some((o) => o.op === 'stroke'), 'canvas renders multi-taper optical comet strokes');
+	assert.ok(canvasOps.some((o) => o.op === 'drawImage'), 'canvas stamps cached radial bloom photon sprites');
 
 	const oldPath = panel.wireMap.gw.d;
-	const oldAnims = panel.wireMap.gw.anims.slice();
-	const oldDots = panel.wireMap.gw.dots.slice();
-	assert.equal(oldAnims.length, 6);
+	const oldPos = panel.wireMap.gw.dirs.down.pos;
 
-	// Change layout geometry and trigger ResizeObserver
+	// Change layout geometry and trigger ResizeObserver -> updates arc & canvas size while preserving phase
 	panel.stage._rect = { left: 0, top: 0, width: 1000, height: 340 };
 	panel.nodes.router._rect = { left: 420, top: 80, width: 200, height: 90 };
 	panel.nodes.radios[1].el._rect = { left: 740, top: 110, width: 220, height: 80 };
 	panel.nodes.wired._rect = { left: 740, top: 250, width: 220, height: 60 };
 	resizeObservers[0].trigger();
-	env.flushRaf();
+	env.flushRaf(16);
 
 	assert.equal(panel.svg.getAttribute('viewBox'), '0 0 1000 340');
+	assert.equal(panel.canvas.width, 1000);
+	assert.equal(panel.canvas.height, 340);
 	assert.notEqual(panel.wireMap.gw.d, oldPath, 'geometry change updates SVG wire path d');
-	assert.ok(oldAnims.every((a) => a.cancelled), 'old WAAPI animations cancelled on geometry change');
-	assert.ok(oldDots.every((d) => d.parentNode === null), 'old beam path nodes detached on geometry change');
-	assert.equal(panel.wireMap.gw.dotsFor, panel.wireMap.gw.d, 'new beams bound to updated path d');
-	assert.equal(panel.wireMap.gw.anims.length, 6);
-	assert.ok(panel.wireMap.gw.anims.every((a) => !a.cancelled));
-	panel.wireMap.gw.anims.forEach((a) => {
-		a.keyframes.forEach((frame) => {
-			assert.deepEqual(Object.keys(frame), ['strokeDashoffset']);
-		});
-	});
+	assert.ok(panel.wireMap.gw.dirs.down.pos >= 0 && panel.wireMap.gw.dirs.down.pos < panel.wireMap.gw.spec.period);
+	assert.ok(Math.abs(panel.wireMap.gw.dirs.down.pos - oldPos) < 40, 'geometry resize preserves smooth continuous phase');
 	panel.destroy();
 });
 
@@ -2293,19 +2317,17 @@ test('topologyWires.flowRate & flowOpacity scale monotonically with speed and To
 	setRects();
 	env.flushRaf();
 
-	assert.equal(panel.wireMap.gw.dirs.down.paths.length, 3, 'download-only WAN spawns only download beams');
-	assert.equal(panel.wireMap.gw.dirs.up.paths.length, 0, 'download-only WAN spawns no upload beams');
-	assert.equal(panel.wireMap.gw.dirs.down.group.classList.contains('is-on'), true);
-	assert.equal(panel.wireMap.gw.dirs.up.group.classList.contains('is-on'), false);
+	assert.equal(panel.wireMap.gw.dirs.down.active, true, 'download-only WAN activates only download flow');
+	assert.equal(panel.wireMap.gw.dirs.up.active, false, 'download-only WAN keeps upload flow inactive');
+	assert.equal(panel.wireMap.gw.dirs.down.targetRate, W.flowRate(5000000));
+	assert.equal(panel.wireMap.gw.dirs.up.targetRate, 0);
 
-	assert.equal(panel.wireMap.w.dirs.down.paths.length, 0, 'upload-only wired spawns no download beams');
-	assert.equal(panel.wireMap.w.dirs.up.paths.length, 3, 'upload-only wired spawns only upload beams');
-	assert.equal(panel.wireMap.w.dirs.down.group.classList.contains('is-on'), false);
-	assert.equal(panel.wireMap.w.dirs.up.group.classList.contains('is-on'), true);
-	assert.equal(panel.wireMap.w.dirs.up.anims[0].playbackRate, W.flowRate(2000000));
+	assert.equal(panel.wireMap.w.dirs.down.active, false, 'upload-only wired keeps download flow inactive');
+	assert.equal(panel.wireMap.w.dirs.up.active, true, 'upload-only wired activates only upload flow');
+	assert.equal(panel.wireMap.w.dirs.up.targetRate, W.flowRate(2000000));
 
-	// Turning upload on for WAN starts upload beams while preserving existing download paths
-	const prevDownPaths = panel.wireMap.gw.dirs.down.paths.slice();
+	// Enabling upload on WAN & idling wired preserves running download position and fades idle wire cleanly
+	const prevDownPos = panel.wireMap.gw.dirs.down.pos;
 	panel.render(samplePanelModel(C.topologyModel, {
 		extraWan: false,
 		tunnel: false,
@@ -2314,12 +2336,17 @@ test('topologyWires.flowRate & flowOpacity scale monotonically with speed and To
 			['lan1', { rx: 0, tx: 0 }]
 		])
 	}));
-	env.flushRaf();
-	assert.deepEqual(panel.wireMap.gw.dirs.down.paths, prevDownPaths, 'enabling upload preserves running download beams');
-	assert.equal(panel.wireMap.gw.dirs.down.anims[0].playbackRate, W.flowRate(25000000));
-	assert.equal(panel.wireMap.gw.dirs.up.paths.length, 3);
-	assert.equal(panel.wireMap.gw.dirs.up.anims[0].playbackRate, W.flowRate(500000));
-	assert.equal(panel.wireMap.w.dots.length, 0, 'idle wired clears upload beams cleanly');
+	assert.equal(panel.wireMap.gw.dirs.down.pos, prevDownPos, 'enabling upload preserves download phase without jump');
+	assert.equal(panel.wireMap.gw.dirs.down.targetRate, W.flowRate(25000000));
+	assert.equal(panel.wireMap.gw.dirs.up.active, true);
+	assert.equal(panel.wireMap.gw.dirs.up.targetRate, W.flowRate(500000));
+	assert.equal(panel.wireMap.w.dirs.up.active, false);
+	assert.equal(panel.wireMap.w.dirs.up.targetOp, 0);
+
+	// All wires idle -> after fade-out frames, canvas loop stops cleanly (0% idle CPU)
+	panel.render(samplePanelModel(C.topologyModel, { extraWan: false, tunnel: false, devRates: new Map() }));
+	for (let i = 0; i < 30; i++) env.flushRaf(40);
+	assert.equal(panel.flowRaf, 0, 'all-idle topology stops canvas rAF loop after fade-out');
 	panel.destroy();
 });
 
@@ -2483,9 +2510,9 @@ test('no default route suppresses uplink rate, displays No default route, and ke
 
 	assert.equal(panel.nodes.dnVal.textContent, '↓ —', 'renderer guards link rate by up && defaultRoute');
 	assert.equal(panel.nodes.upVal.textContent, '↑ —');
-	assert.equal(panel.wireMap.gw.anims.length, 0, 'main wire creates zero flow dot animations when defaultRoute is false');
-	assert.equal(panel.wireMap.gw.fw.classList.contains('is-on'), false);
-	assert.ok(animations.length > 0 && panel.wireMap.w.anims.length > 0, 'downstream wired link still animates normally');
+	assert.equal(panel.wireMap.gw.dirs.down.active, false, 'main wire stays static when defaultRoute is false');
+	assert.equal(panel.wireMap.gw.dirs.up.active, false);
+	assert.ok(panel.flowRaf > 0 && panel.wireMap.w.dirs.down.active, 'downstream wired link still animates normally');
 	panel.destroy();
 });
 
