@@ -854,6 +854,8 @@
 	const DOT_MAX = 16;
 	const DOT_STRIDE = 36;
 	const PERIOD = { 1: 1800, 2: 1100, 3: 640 };
+	const BEAM_RATE = { 1: 1, 2: 1.55, 3: 2.35 };
+	const BEAM_CAP_PAD = 4;
 	const f1 = (v) => v.toFixed(1);
 
 	function pushQuad(pts, x0, y0, cx, cy, x2, y2) {
@@ -969,7 +971,20 @@
 	const tripMs = (len) => (finite(len) && len > 0 ? (len / DOT_STRIDE) * PERIOD[1] : PERIOD[1]);
 	const playbackRate = (tier) => PERIOD[1] / (getOwn(PERIOD, tier) || PERIOD[1]);
 
-	C.topologyWires = { speedTier, curve, extraLine, resample, keyframes, dotCount, tripMs, playbackRate };
+	function beamSpec(len) {
+		const L = finite(len) && len > 0 ? len : 0;
+		const beamLen = Math.round(Math.min(44, Math.max(18, L * 0.28)));
+		const headLen = Math.round(Math.max(8, beamLen * 0.42));
+		const glowLen = Math.round(beamLen * 1.18);
+		const restGap = Math.round(Math.max(58, L * 0.58));
+		const period = Math.round(L + beamLen + restGap);
+		const duration = Math.round(Math.min(3400, Math.max(1550, period * 8.2)));
+		return { beamLen, headLen, glowLen, restGap, period, duration, capPad: BEAM_CAP_PAD };
+	}
+
+	const beamRate = (tier) => getOwn(BEAM_RATE, tier) || 1;
+
+	C.topologyWires = { speedTier, curve, extraLine, resample, keyframes, dotCount, tripMs, playbackRate, beamSpec, beamRate };
 
 	/* ------------------------------------------------------------------
 	 * Carbon frosted-glass Network Topology Panel renderer
@@ -1058,9 +1073,14 @@
 		this.viewAllBtn.addEventListener('click', () => this.onFilter(null));
 
 		this.svg = svgEl('svg', { class: 'cb-topo-wires', 'aria-hidden': 'true', focusable: 'false' });
-		this.flows = h('div', { class: 'cb-topo-flows', 'aria-hidden': 'true' });
+		this.wireLayer = svgEl('g', { class: 'cb-topo-wire-layer' });
+		this.beamLayer = svgEl('g', { class: 'cb-topo-beam-layer' });
+		this.pinLayer = svgEl('g', { class: 'cb-topo-pin-layer' });
+		this.svg.appendChild(this.wireLayer);
+		this.svg.appendChild(this.beamLayer);
+		this.svg.appendChild(this.pinLayer);
 		this.grid = h('div', { class: 'cb-topo-grid' });
-		this.stage = h('div', { class: 'cb-topo-stage' }, [this.svg, this.flows, this.grid]);
+		this.stage = h('div', { class: 'cb-topo-stage' }, [this.svg, this.grid]);
 
 		this.el = h('div', { class: 'cb-card cb-topology span-12', 'data-panel-key': 'topology' }, [
 			h('div', { class: 'cb-card-head' }, [
@@ -1135,6 +1155,8 @@
 			if (g.fw.parentNode) g.fw.parentNode.removeChild(g.fw);
 			delete this.wireMap[k];
 		});
+		while (this.pinLayer.firstChild) this.pinLayer.removeChild(this.pinLayer.firstChild);
+		this.pinKey = '';
 		this.grid.innerHTML = '';
 		if (!m) {
 			this.nodes = null;
@@ -1542,18 +1564,29 @@
 			const b = el.getBoundingClientRect();
 			return { l: b.left - box.left, r: b.right - box.left, t: b.top - box.top, b: b.bottom - box.top, cy: (b.top + b.bottom) / 2 - box.top };
 		};
-		const list = this.wireList(), seen = Object.create(null);
+		const list = this.wireList(), seen = Object.create(null), pins = new Map();
+		const addPin = (pt, color, active, isHub) => {
+			if (!pt) return;
+			const pk = Math.round(pt[0]) + ',' + Math.round(pt[1]);
+			const prev = pins.get(pk);
+			if (!prev) pins.set(pk, { x: pt[0], y: pt[1], color: isHub ? COLORS.accent : color, active: !!active, count: 1 });
+			else {
+				prev.count++;
+				prev.active = prev.active || !!active;
+				if (prev.count > 1) prev.color = COLORS.accent;
+			}
+		};
 		list.forEach((w) => {
 			seen[w.key] = true;
 			let g = this.wireMap[w.key];
 			if (!g) {
 				g = this.wireMap[w.key] = {
 					base: svgEl('path', { class: 'cb-topo-wire' }),
-					fw: C.h('div', { class: 'cb-topo-fwire' }),
-					dots: [], anims: [], d: null, samples: [], len: 0, tier: 0
+					fw: svgEl('g', { class: 'cb-topo-fwire' }),
+					dots: [], anims: [], d: null, samples: [], len: 0, tier: 0, start: null, end: null
 				};
-				this.svg.appendChild(g.base);
-				this.flows.appendChild(g.fw);
+				this.wireLayer.appendChild(g.base);
+				this.beamLayer.appendChild(g.fw);
 			}
 			const geom = w.extraIdx != null
 				? C.topologyWires.extraLine(rectOf(w.from), rectOf(w.to), w.extraIdx)
@@ -1563,8 +1596,21 @@
 				g.d = geom.d;
 				const rs = C.topologyWires.resample(geom.pts, 8);
 				g.samples = rs.pts;
-				g.len = rs.len;
+				let exactLen = rs.len;
+				if (typeof g.base.getTotalLength === 'function') {
+					try {
+						const tl = g.base.getTotalLength();
+						if (finite(tl) && tl > 0) exactLen = tl;
+					}
+					catch (e) { /* ignore */ }
+				}
+				g.len = exactLen;
+				g.start = geom.pts.length ? geom.pts[0] : null;
+				g.end = geom.pts.length ? geom.pts[geom.pts.length - 1] : null;
 			}
+			const active = C.topologyWires.speedTier(w.bps) > 0;
+			addPin(g.start, w.color, active, w.from === this.nodes.router);
+			addPin(g.end, w.color, active, w.to === this.nodes.router);
 		});
 		Object.keys(this.wireMap).forEach((k) => {
 			if (seen[k]) return;
@@ -1574,6 +1620,21 @@
 			if (g.fw.parentNode) g.fw.parentNode.removeChild(g.fw);
 			delete this.wireMap[k];
 		});
+		const pinSig = Array.from(pins.entries()).map(([k, p]) => k + ':' + p.color + ':' + (p.active ? 1 : 0)).join('|');
+		if (pinSig !== this.pinKey) {
+			this.pinKey = pinSig;
+			while (this.pinLayer.firstChild) this.pinLayer.removeChild(this.pinLayer.firstChild);
+			pins.forEach((p) => {
+				const c = svgEl('circle', {
+					class: 'cb-topo-pin' + (p.active ? ' is-active' : ''),
+					cx: f1(p.x),
+					cy: f1(p.y),
+					r: '2.5'
+				});
+				c.style.setProperty('--c', p.color);
+				this.pinLayer.appendChild(c);
+			});
+		}
 		this._laidOut = true;
 		this.paintWireState(list);
 	};
@@ -1585,7 +1646,7 @@
 			return;
 		}
 		const still = isReducedMotion() || document.hidden;
-		(list || this.wireList()).forEach((w) => {
+		(list || this.wireList()).forEach((w, wIdx) => {
 			const g = this.wireMap[w.key];
 			if (!g) return;
 			const tier = C.topologyWires.speedTier(w.bps);
@@ -1593,26 +1654,39 @@
 			g.base.setAttribute('class', 'cb-topo-wire' + (w.main ? ' is-main' : '') + (active ? ' is-active' : ''));
 			g.base.style.setProperty('--c', w.color);
 			g.fw.style.setProperty('--c', w.color);
-			if (active && !still && g.samples.length >= 2 && g.len >= 12 && typeof g.fw.animate === 'function') {
+			if (active && !still && g.d && g.len >= 12 && typeof g.base.animate === 'function') {
 				if (g.dotsFor !== g.d) {
 					this.clearDots(g);
 					g.dotsFor = g.d;
-					const n = C.topologyWires.dotCount(g.len);
-					const dur = C.topologyWires.tripMs(g.len);
-					const rate = C.topologyWires.playbackRate(tier);
-					const kf = C.topologyWires.keyframes(g.samples);
-					for (let i = 0; i < n; i++) {
-						const dot = C.h('span', { class: 'cb-topo-dot' });
-						g.fw.appendChild(dot);
-						const anim = dot.animate(kf, { duration: dur, iterations: Infinity, easing: 'linear' });
+					const sp = C.topologyWires.beamSpec(g.len);
+					const rate = C.topologyWires.beamRate(tier);
+					const phase = sp.duration * ((wIdx * 0.37) % 1);
+					const layers = [
+						{ cls: 'cb-topo-beam cb-topo-beam-glow', len: sp.glowLen },
+						{ cls: 'cb-topo-beam cb-topo-beam-tail', len: sp.beamLen },
+						{ cls: 'cb-topo-beam cb-topo-beam-head', len: sp.headLen }
+					];
+					layers.forEach((ly) => {
+						const p = svgEl('path', {
+							class: ly.cls + (w.main ? ' is-main' : ''),
+							d: g.d,
+							'stroke-dasharray': ly.len + ' ' + Math.max(1, sp.period - ly.len)
+						});
+						const startOff = ly.len + sp.capPad;
+						const endOff = startOff - sp.period;
+						g.fw.appendChild(p);
+						const anim = p.animate(
+							[{ strokeDashoffset: startOff }, { strokeDashoffset: endOff }],
+							{ duration: sp.duration, iterations: Infinity, easing: 'linear' }
+						);
 						anim.playbackRate = rate;
-						anim.currentTime = dur * i / n;
-						g.dots.push(dot);
+						anim.currentTime = phase;
+						g.dots.push(p);
 						g.anims.push(anim);
-					}
+					});
 				}
 				else if (g.tier !== tier) {
-					const rate = C.topologyWires.playbackRate(tier);
+					const rate = C.topologyWires.beamRate(tier);
 					g.anims.forEach((a) => { a.playbackRate = rate; });
 				}
 				g.tier = tier;

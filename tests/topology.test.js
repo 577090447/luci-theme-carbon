@@ -185,7 +185,7 @@ function createEnv({
 			}
 		};
 
-		if (hasAnimate && !ns) {
+		if (hasAnimate) {
 			el.animate = function (kf, opts) {
 				const anim = {
 					el, keyframes: kf, opts, playbackRate: 1, currentTime: 0, cancelled: false,
@@ -1865,8 +1865,8 @@ test('TopologyPanel draws SVG wires, animates WAAPI flow dots with reduced-motio
 	panel.render(mFast);
 	env.flushRaf();
 	assert.equal(panel.wireMap.gw.tier, 3);
-	assert.deepEqual(panel.wireMap.gw.dots, initialDots, 'tier change reuses existing dot elements');
-	assert.equal(panel.wireMap.gw.anims[0].playbackRate, C.topologyWires.playbackRate(3));
+	assert.deepEqual(panel.wireMap.gw.dots, initialDots, 'tier change reuses existing beam path elements');
+	assert.equal(panel.wireMap.gw.anims[0].playbackRate, C.topologyWires.beamRate(3));
 
 	// visibilitychange -> hidden stops all flows; visible restores them
 	state.hidden = true;
@@ -2169,7 +2169,7 @@ test('TopologyPanel treats XSS-like strings in hostname, ssid, iface and port as
 	panel.destroy();
 });
 
-test('TopologyPanel emits compositor-only WAAPI keyframes and recreates dots when ResizeObserver geometry changes', () => {
+test('TopologyPanel emits curved SVG beam WAAPI keyframes and recreates beams when ResizeObserver geometry changes', () => {
 	const env = createEnv({ hasResizeObserver: true });
 	const { C, document, resizeObservers, animations } = env;
 	const panel = new C.TopologyPanel();
@@ -2195,18 +2195,21 @@ test('TopologyPanel emits compositor-only WAAPI keyframes and recreates dots whe
 	panel.nodes.wired._rect = { left: 580, top: 240, width: 200, height: 60 };
 	env.flushRaf();
 
-	assert.ok(animations.length > 0, 'WAAPI animations created for active wires');
+	assert.ok(animations.length > 0, 'WAAPI animations created for active curved fiber beams');
+	assert.equal(panel.wireMap.gw.dots.length, 3, 'each active wire renders 3 layered SVG beam paths (glow, tail, head)');
+	assert.ok(panel.pinLayer.children.length >= 4, 'terminal anchor pins rendered at wire endpoints');
 	animations.forEach((a) => {
-		assert.ok(Array.isArray(a.keyframes) && a.keyframes.length >= 2);
+		assert.equal(a.keyframes.length, 2);
 		a.keyframes.forEach((frame) => {
-			assert.deepEqual(Object.keys(frame), ['transform'], 'WAAPI keyframes must contain ONLY compositor transform property');
+			assert.deepEqual(Object.keys(frame), ['strokeDashoffset'], 'curved SVG beam WAAPI keyframes animate only strokeDashoffset');
 		});
+		assert.ok(a.keyframes[0].strokeDashoffset > 0 && a.keyframes[1].strokeDashoffset < 0, 'beam starts cleanly before path and exits past path end');
 	});
 
 	const oldPath = panel.wireMap.gw.d;
 	const oldAnims = panel.wireMap.gw.anims.slice();
 	const oldDots = panel.wireMap.gw.dots.slice();
-	assert.ok(oldAnims.length >= 1);
+	assert.equal(oldAnims.length, 3);
 
 	// Change layout geometry and trigger ResizeObserver
 	panel.stage._rect = { left: 0, top: 0, width: 1000, height: 340 };
@@ -2219,12 +2222,13 @@ test('TopologyPanel emits compositor-only WAAPI keyframes and recreates dots whe
 	assert.equal(panel.svg.getAttribute('viewBox'), '0 0 1000 340');
 	assert.notEqual(panel.wireMap.gw.d, oldPath, 'geometry change updates SVG wire path d');
 	assert.ok(oldAnims.every((a) => a.cancelled), 'old WAAPI animations cancelled on geometry change');
-	assert.ok(oldDots.every((d) => d.parentNode === null), 'old flow dot nodes detached on geometry change');
-	assert.equal(panel.wireMap.gw.dotsFor, panel.wireMap.gw.d, 'new dots bound to updated path d');
-	assert.ok(panel.wireMap.gw.anims.length >= 1 && panel.wireMap.gw.anims.every((a) => !a.cancelled));
+	assert.ok(oldDots.every((d) => d.parentNode === null), 'old beam path nodes detached on geometry change');
+	assert.equal(panel.wireMap.gw.dotsFor, panel.wireMap.gw.d, 'new beams bound to updated path d');
+	assert.equal(panel.wireMap.gw.anims.length, 3);
+	assert.ok(panel.wireMap.gw.anims.every((a) => !a.cancelled));
 	panel.wireMap.gw.anims.forEach((a) => {
 		a.keyframes.forEach((frame) => {
-			assert.deepEqual(Object.keys(frame), ['transform']);
+			assert.deepEqual(Object.keys(frame), ['strokeDashoffset']);
 		});
 	});
 	panel.destroy();
