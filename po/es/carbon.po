@@ -183,10 +183,6 @@ msgid "Checking for updates…"
 msgstr "Buscando actualizaciones…"
 
 #: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Choose a valid traffic source."
-msgstr "Elija un origen de datos de tráfico válido."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Choose which pages appear in the Simple sidebar and arrange their order. Saved on this router across devices and firmware upgrades."
 msgstr "Elige qué páginas aparecen en la barra lateral Simple y organiza su orden. Se guarda en el router entre dispositivos y actualizaciones de firmware."
 
@@ -309,7 +305,6 @@ msgid "Details"
 msgstr "Detalles"
 
 #: htdocs/luci-static/carbon/carbon.js
-#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Device speeds"
 msgstr "Velocidad de los dispositivos"
 
@@ -575,14 +570,6 @@ msgstr "Dispositivos de red"
 #: htdocs/luci-static/carbon/topology.js
 msgid "Network topology"
 msgstr "Topología de red"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "nftables requires existing counters named carbon_down_MAC and carbon_up_MAC in the inet carbon_acct table. Replace MAC with 12 lowercase hexadecimal digits, without separators."
-msgstr "nftables requiere contadores llamados carbon_down_MAC y carbon_up_MAC en la tabla inet carbon_acct. Sustituya MAC por 12 dígitos hexadecimales en minúsculas, sin separadores."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "nlbwmon (default)"
-msgstr "nlbwmon (predeterminado)"
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "No configured pages are currently installed."
@@ -905,14 +892,6 @@ msgstr "Este SVG contiene scripts, controladores de eventos, enlaces o documento
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Traffic interface"
 msgstr "Interfaz de tráfico"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Traffic source"
-msgstr "Origen de datos de tráfico"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Traffic source saved."
-msgstr "Origen de datos de tráfico guardado."
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "TV"

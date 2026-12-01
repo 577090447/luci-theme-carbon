@@ -183,10 +183,6 @@ msgid "Checking for updates…"
 msgstr "正在檢查更新…"
 
 #: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Choose a valid traffic source."
-msgstr "請選擇有效的流量資料來源。"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Choose which pages appear in the Simple sidebar and arrange their order. Saved on this router across devices and firmware upgrades."
 msgstr "選擇簡易側欄顯示的頁面並調整順序。設定儲存在路由器上，跨裝置同步並在韌體升級後保留。"
 
@@ -309,7 +305,6 @@ msgid "Details"
 msgstr "詳細清單"
 
 #: htdocs/luci-static/carbon/carbon.js
-#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Device speeds"
 msgstr "裝置網速"
 
@@ -575,14 +570,6 @@ msgstr "網路裝置"
 #: htdocs/luci-static/carbon/topology.js
 msgid "Network topology"
 msgstr "網路拓撲"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "nftables requires existing counters named carbon_down_MAC and carbon_up_MAC in the inet carbon_acct table. Replace MAC with 12 lowercase hexadecimal digits, without separators."
-msgstr "使用 nftables 時，inet carbon_acct 資料表中必須已有名為 carbon_down_MAC 和 carbon_up_MAC 的計數器。請將 MAC 替換為 12 位小寫十六進位數字，不含分隔符。"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "nlbwmon (default)"
-msgstr "nlbwmon（預設）"
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "No configured pages are currently installed."
@@ -905,14 +892,6 @@ msgstr "此 SVG 含有指令碼、事件處理、連結或內嵌文件，已被�
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Traffic interface"
 msgstr "流量統計介面"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Traffic source"
-msgstr "流量資料來源"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Traffic source saved."
-msgstr "已儲存流量資料來源。"
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "TV"

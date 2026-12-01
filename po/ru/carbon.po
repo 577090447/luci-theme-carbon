@@ -183,10 +183,6 @@ msgid "Checking for updates…"
 msgstr "Проверка обновлений…"
 
 #: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Choose a valid traffic source."
-msgstr "Выберите допустимый источник данных о трафике."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Choose which pages appear in the Simple sidebar and arrange their order. Saved on this router across devices and firmware upgrades."
 msgstr "Выберите страницы для простого меню в боковой панели и настройте их порядок. Настройки сохраняются на роутере между устройствами и после обновления прошивки."
 
@@ -309,7 +305,6 @@ msgid "Details"
 msgstr "Подробности"
 
 #: htdocs/luci-static/carbon/carbon.js
-#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Device speeds"
 msgstr "Скорость устройств"
 
@@ -575,14 +570,6 @@ msgstr "Сетевые устройства"
 #: htdocs/luci-static/carbon/topology.js
 msgid "Network topology"
 msgstr "Топология сети"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "nftables requires existing counters named carbon_down_MAC and carbon_up_MAC in the inet carbon_acct table. Replace MAC with 12 lowercase hexadecimal digits, without separators."
-msgstr "Для nftables нужны существующие счётчики carbon_down_MAC и carbon_up_MAC в таблице inet carbon_acct. Замените MAC на 12 шестнадцатеричных цифр в нижнем регистре без разделителей."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "nlbwmon (default)"
-msgstr "nlbwmon (по умолчанию)"
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "No configured pages are currently installed."
@@ -905,14 +892,6 @@ msgstr "Этот SVG содержит скрипты, обработчики с�
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Traffic interface"
 msgstr "Интерфейс трафика"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Traffic source"
-msgstr "Источник данных о трафике"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Traffic source saved."
-msgstr "Источник данных о трафике сохранён."
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "TV"

@@ -1900,7 +1900,7 @@ test('settings page: buttons, links, fields and status text share one centre lin
 			});
 			return { row: row.className, spread: Math.max(...Object.values(lines).map((m) => Math.max(...m) - Math.min(...m))) };
 		}));
-		assert.equal(rows.length, 6, JSON.stringify(rows));
+		assert.equal(rows.length, 5, JSON.stringify(rows));
 		const stray = await page.evaluate(() => [...document.querySelectorAll('#view *')].flatMap((el) => [...el.childNodes])
 			.filter((n) => n.nodeType === 3 && /^(null|undefined)$/.test(n.textContent.trim())).length);
 		assert.equal(stray, 0, 'no "null" / "undefined" text from absent children');
@@ -1922,50 +1922,15 @@ test('settings page: buttons, links, fields and status text share one centre lin
 	}
 });
 
-test('settings page: traffic source uses the Carbon picker and saves the selected value', async () => {
-	for (const [width, appearance] of [[1200, 'light'], [390, 'dark'], [320, 'light']]) {
-		const { page, context, errors } = await open('/src/tests/fixtures/settings.html', { width, appearance });
+test('settings page: device traffic source is automatic and has no setting', async () => {
+	for (const [width, query] of [[1200, ''], [390, '?readonly'], [320, '?native']]) {
+		const { page, context, errors } = await open('/src/tests/fixtures/settings.html' + query, { width });
 		try {
 			await page.waitForSelector('body[data-ready]');
-			const input = page.locator('#carbon-traffic-source');
-			assert.equal(await input.getAttribute('aria-haspopup'), 'listbox');
-			await input.press('ArrowDown');
-			const list = page.getByRole('listbox');
-			assert.equal(await list.getByRole('option', { selected: true }).count(), 1);
-			const box = await list.boundingBox();
-			assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= 900);
-			await list.press('End');
-			await list.press('Enter');
-			assert.equal(await input.innerText(), 'nftables');
-			assert.equal(await input.evaluate(el => el === document.activeElement), true);
-			await page.evaluate(() => { window.trafficSave = () => new Promise(resolve => { window.finishTrafficSave = resolve; }); });
-			const field = input.locator('..'), save = field.locator('.cbi-button-save');
-			await save.click();
-			assert.equal(await input.isDisabled(), true, 'cannot change selection while saving');
-			assert.equal(await save.isDisabled(), true);
-			assert.deepEqual(await page.evaluate(() => requests.at(-1)), { method: 'set_traffic_source', args: ['nftables'] });
-			await page.evaluate(() => window.finishTrafficSave({}));
-			await page.waitForFunction(() => !document.getElementById('carbon-traffic-source').disabled);
-			assert.match(await page.locator('section.cbi-section', { has: input }).locator('.cb-update-note').innerText(), /已保存/);
-			await input.click();
-			await list.press('Escape');
-			assert.equal(await list.count(), 0);
-			assert.equal(await input.innerText(), 'nftables', 'Escape preserves selection');
-			assert.deepEqual(errors, []);
-		} finally { await context.close(); }
-	}
-	for (const query of ['?readonly', '?native&readonly', '?native']) {
-		const { page, context, errors } = await open('/src/tests/fixtures/settings.html' + query);
-		try {
-			await page.waitForSelector('body[data-ready]');
-			const input = page.locator('#carbon-traffic-source');
-			assert.equal(await input.isDisabled(), query.includes('readonly'));
-			if (query.includes('native')) assert.equal(await input.evaluate(el => el.tagName), 'SELECT');
-			if (query === '?native') {
-				await input.selectOption('nftables');
-				await input.locator('..').locator('.cbi-button-save').click();
-				assert.deepEqual(await page.evaluate(() => requests.at(-1)), { method: 'set_traffic_source', args: ['nftables'] });
-			}
+			assert.equal(await page.locator('#carbon-traffic-source').count(), 0);
+			assert.equal(await page.getByText('流量数据源', { exact: true }).count(), 0);
+			assert.equal(await page.getByText('Traffic source', { exact: true }).count(), 0);
+			assert.ok(await page.locator('#carbon-mirror').isVisible(), 'other settings remain available');
 			assert.deepEqual(errors, []);
 		} finally { await context.close(); }
 	}

@@ -37,7 +37,7 @@ Also verify in a disposable LuCI environment: open a multi-page app with an acti
 
 For signed APK and native IPK updater integration tests, see [online-update.md](../docs/online-update.md#maintainers).
 
-Device-speed browser coverage checks upload/download values, missing records, untouched DHCP lease labels, unsupported collectors, hidden-tab suspension/resume, error backoff and mobile overflow. Real-device checks should compare network/DHCP/firewall/nlbwmon configuration before and after installing the theme, and keep the collector's existing interval and running state. An inactive or absent collector is expected to leave the speed display hidden; do not enable it as part of a theme test.
+Device-speed browser coverage checks upload/download values, missing records, untouched DHCP lease labels, unsupported collectors, hidden-tab suspension/resume, error backoff and mobile overflow. Real-device checks should compare network/DHCP/firewall/nlbwmon configuration before and after installing the theme, and keep the collector's existing interval and running state. An unavailable nlbwmon collector falls back to existing nftables counters; when neither source is available the speed display stays unavailable. Do not enable collectors or create firewall rules as part of a theme test.
 
 ## Release notes
 

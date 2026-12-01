@@ -17,7 +17,6 @@ const check = call('check');
 const upgrade = call('upgrade', [ 'version' ]);
 const configure = call('configure', [ 'mirror' ]);
 const setDefaultHome = call('set_default_home', [ 'enabled' ]);
-const setTrafficSource = call('set_traffic_source', [ 'source' ]);
 const setDashboard = call('set_dashboard', [ 'action', 'hero', 'topology', 'sections', 'monitor', 'tiles', 'details' ]);
 const setSimpleMenu = call('set_simple_menu', [ 'action', 'common', 'system' ]);
 const setLogo = call('logo', [ 'action' ]);
@@ -55,7 +54,6 @@ const errors = {
 	space: N_('Not enough temporary storage or unable to create update files.'),
 	state: N_('Unable to access update state storage.'),
 	invalid_home: N_('Invalid homepage setting.'),
-	invalid_source: N_('Choose a valid traffic source.'),
 	invalid_dashboard: N_('Invalid dashboard layout.'),
 	invalid_simple_menu: N_('Invalid simple menu configuration.'),
 	invalid_mirror: N_('Enter an HTTPS mirror prefix such as https://mirror.example.com/ (letters, digits and . _ ~ % + - only).'),
@@ -205,41 +203,6 @@ function homeSection(data) {
 		title: tr('Use Carbon as the homepage'), labelFor: 'carbon-default-home', status: state,
 		tip: tr('Off keeps the firmware homepage. On opens the overview with Carbon. The logo always opens the Carbon overview.'),
 		control: E('span', { 'class': 'cbi-checkbox' }, [input])
-	});
-}
-
-function trafficSection(data) {
-	const value = data.traffic_source === 'nftables' ? 'nftables' : 'nlbwmon';
-	const options = [
-		{ value: 'nlbwmon', label: tr('nlbwmon (default)') },
-		{ value: 'nftables', label: 'nftables' }
-	];
-	/* Reuse the theme picker; keep this page usable under other themes too. */
-	const picker = window.Carbon && typeof window.Carbon.listbox === 'function' ? window.Carbon.listbox({
-		options, value, label: tr('Traffic source'), matchWidth: true,
-		onChange: next => { input.value = next; }
-	}) : null;
-	const input = picker ? picker.el : E('select', { 'id': 'carbon-traffic-source', 'class': 'cbi-input-select' },
-		options.map(option => E('option', { 'value': option.value }, option.label)));
-	input.id = 'carbon-traffic-source';
-	input.value = value;
-	const state = note();
-	const save = E('button', { 'class': 'cbi-button cbi-button-save', 'click': async () => {
-		if (!writable() || save.disabled) return;
-		input.disabled = save.disabled = true;
-		state.textContent = tr('Saving…');
-		try {
-			const result = await setTrafficSource(input.value);
-			state.textContent = result.error ? message(result.error) : tr('Traffic source saved.');
-		}
-		catch (e) { state.textContent = e.message; }
-		finally { input.disabled = save.disabled = !writable(); }
-	} }, tr('Save'));
-	input.disabled = save.disabled = !writable();
-	return row({
-		title: tr('Traffic source'), labelFor: 'carbon-traffic-source', status: state, cls: 'cb-set-wide',
-		tip: tr('nftables requires existing counters named carbon_down_MAC and carbon_up_MAC in the inet carbon_acct table. Replace MAC with 12 lowercase hexadecimal digits, without separators.'),
-		control: E('div', { 'class': 'cb-update-field' }, [input, save])
 	});
 }
 
@@ -474,7 +437,6 @@ return view.extend({
 			E('h2', {}, tr('Carbon Theme Settings')),
 			group(tr('Appearance'), [...(customHome ? [homeSection(data)] : []), logoSection(data)]),
 			group(tr('Customize'), [dashboardSection(data), simpleMenuSection(data)]),
-			group(tr('Device speeds'), [trafficSection(data)]),
 			group(tr('Updates'), [updates.main, updates.notes, mirrorSection(data), updates.log])
 		]);
 	},
