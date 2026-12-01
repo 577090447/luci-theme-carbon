@@ -542,6 +542,88 @@ test('dashboard customization supports presets, multiple traffic panels, Wi-Fi/t
 	} finally { await dark.context.close(); }
 });
 
+test('dashboard drag sorting previews module and section order, cancels safely and persists on save', async () => {
+	for (const build of ['src', 'min']) {
+		const { page, context, errors } = await open('/' + build + '/preview/index.html?lang=en', { width: 1440, height: 1000 });
+		try {
+			await dashboardReady(page);
+			const panels = () => page.$$eval('.cb-dash > [data-panel-key]', (els) => els.map((el) => el.dataset.panelKey));
+			const initial = await panels();
+			const row = (key) => page.locator('.cb-sheet [data-row-key="' + key + '"]');
+			const group = (key) => page.locator('.cb-sheet [data-sec-key="' + key + '"]');
+			const sections = () => page.$$eval('.cb-sheet [data-sec-key]', (els) => els.map((el) => el.dataset.secKey));
+			const drag = async (item, target, { section = false, cancel = false, during } = {}) => {
+				const handle = item.locator(section ? '.cb-sheet-group-head > .cb-drag-handle' : ':scope > .cb-drag-handle');
+				await handle.hover();
+				const src = await handle.boundingBox();
+				const box = await item.boundingBox();
+				const dst = await target.boundingBox();
+				const x = src.x + src.width / 2;
+				const y = src.y + src.height / 2;
+				// Position the dragged item's center just above the target's center.
+				const endY = dst.y + dst.height / 2 - 8 + (y - box.y) - box.height / 2;
+				await page.mouse.move(x, y);
+				await page.mouse.down();
+				await page.mouse.move(x, y - 6, { steps: 2 });
+				await page.waitForSelector('.cb-drag-ghost');
+				await page.mouse.move(x, endY, { steps: 12 });
+				if (during) await during();
+				if (cancel) await page.keyboard.press('Escape');
+				await page.mouse.up();
+				await page.waitForTimeout(450);
+				assert.equal(await page.locator('.cb-drag-ghost, .cb-drag-slot, body.cb-dragging').count(), 0, 'drag state is cleaned up');
+			};
+			await page.click('.cb-customize-btn');
+			await page.waitForSelector('.cb-sheet.show');
+			assert.equal(await row('resources').locator(':scope > .cb-drag-handle').count(), 1, 'enabled module has a left drag handle');
+			assert.equal(await page.locator('.cb-sheet-group-head > .cb-drag-handle').count(), 4, 'each section has a left drag handle');
+			await drag(row('resources'), row('traffic:auto#0'), { during: async () => {
+				const live = await panels();
+				assert.ok(live.indexOf('resources') < live.indexOf('traffic:auto#0'), 'dashboard order updates before mouse release');
+			} });
+			const afterMonitor = await panels();
+			await drag(row('tiles:uptime'), row('tiles:devices'), { cancel: true });
+			assert.deepEqual(await panels(), afterMonitor, 'Escape restores only the current drag');
+			assert.equal(await page.locator('.cb-sheet.show').count(), 1, 'Escape during dragging keeps the drawer open');
+			await drag(row('tiles:uptime'), row('tiles:devices'));
+			assert.ok((await panels()).indexOf('tile:uptime') < (await panels()).indexOf('tile:devices'));
+			await drag(row('details:interfaces'), row('details:clients'));
+			assert.ok((await panels()).indexOf('detail:interfaces') < (await panels()).indexOf('detail:clients'));
+			// After a drop, controls must bind to their new index rather than a stale row.
+			await row('details:interfaces').locator('input').click();
+			assert.equal(await page.locator('.cb-interfaces').count(), 0);
+			assert.equal(await page.locator('.cb-clients').count(), 1);
+			await row('details:interfaces').locator('input').click();
+			await page.locator('.cb-sheet-body').evaluate((el) => { el.scrollTop = 0; });
+			await drag(group('monitor'), group('topology'), { section: true });
+			assert.deepEqual(await sections(), ['monitor', 'topology', 'tiles', 'details']);
+			assert.ok((await panels()).indexOf('resources') < (await panels()).indexOf('topology'));
+			await page.click('.cb-sheet-foot button:has-text("Cancel")');
+			await page.waitForFunction(() => !document.querySelector('.cb-sheet'));
+			assert.deepEqual(await panels(), initial, 'Cancel restores the saved layout');
+			await page.click('.cb-customize-btn');
+			await page.waitForSelector('.cb-sheet.show');
+			await drag(row('resources'), row('traffic:auto#0'));
+			await page.locator('.cb-sheet-body').evaluate((el) => { el.scrollTop = 0; });
+			await drag(group('monitor'), group('topology'), { section: true });
+			const saved = await panels();
+			await page.click('.cb-sheet-foot .cbi-button-save');
+			await page.waitForFunction(() => !document.querySelector('.cb-sheet'));
+			await page.reload();
+			await dashboardReady(page);
+			assert.deepEqual(await panels(), saved, 'saved drag order survives reload');
+			await page.setViewportSize({ width: 390, height: 844 });
+			await page.click('.cb-customize-btn');
+			await page.waitForSelector('.cb-sheet.show');
+			await drag(row('tiles:uptime'), row('tiles:devices'));
+			assert.ok((await panels()).indexOf('tile:uptime') < (await panels()).indexOf('tile:devices'));
+			assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'left handles fit the phone layout');
+			await shot(page, 'dashboard-drag-' + build + '-phone.png');
+			assert.deepEqual(errors, []);
+		} finally { await context.close(); }
+	}
+});
+
 test('simple menu customization supports search multi-select, reordering, cancel rollback, persistence, guardrails and mobile drawer handoff', async () => {
 	/* 1. Desktop zh-Hans: live preview with unobstructed sidebar, search/multi-select, reorder, cancel rollback, save & reload, restore default */
 	const { page, context, errors } = await open('/src/preview/index.html?lang=zh-Hans', { width: 1440, height: 1000 });
