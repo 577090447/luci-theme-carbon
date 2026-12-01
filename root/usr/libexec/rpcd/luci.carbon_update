@@ -45,6 +45,10 @@ opkg_call() (
 	exec 7>"$state_dir/opkg.lock"
 	flock -w 5 7 || exit 1
 	opkg "$@" 7>&-
+	# Keep this shell alive (and fd 7 locked) until opkg exits. BusyBox ash may
+	# otherwise exec the final command and release our lock with its 7>&-.
+	opkg_status=$?
+	exit "$opkg_status"
 )
 installed() {
 	manager=''; current=''; managed=0
