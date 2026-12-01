@@ -127,6 +127,7 @@ msgid "apk/opkg has no record of this Carbon install (for example, it was copied
 msgstr "apk/opkg에 이 Carbon 설치 기록이 없습니다(예: 이전 carbon-install.sh가 파일을 복사한 경우). 온라인 업데이트를 사용하려면 최신 carbon-install.sh를 한 번 실행하거나 APK/IPK 패키지를 설치하세요."
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Appearance"
 msgstr "모양"
 
@@ -258,6 +259,7 @@ msgid "Current logo"
 msgstr "현재 로고"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Customize"
 msgstr "사용자 지정"
 
@@ -403,10 +405,6 @@ msgstr "높음"
 msgid "Home Wi-Fi"
 msgstr "가정용 Wi-Fi"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Homepage"
-msgstr "홈페이지"
-
 #: htdocs/luci-static/carbon/topology.js
 msgid "Idle"
 msgstr "대기 중"
@@ -549,10 +547,6 @@ msgstr "메모리"
 msgid "Menu"
 msgstr "메뉴"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Mirror prefix"
-msgstr "미러 접두사"
-
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Move down"
 msgstr "아래로 이동"
@@ -694,10 +688,6 @@ msgstr "비밀번호"
 #: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Permission denied. Log out and log in again once after updating Carbon, then retry."
 msgstr "권한이 없습니다. Carbon을 업데이트한 뒤 한 번 로그아웃했다가 다시 로그인하고 다시 시도하세요."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Personalise the logo and update the theme without changing your router configuration."
-msgstr "라우터 설정을 바꾸지 않고 로고를 꾸미고 테마를 업데이트합니다."
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Phone"

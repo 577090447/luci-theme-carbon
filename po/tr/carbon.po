@@ -127,6 +127,7 @@ msgid "apk/opkg has no record of this Carbon install (for example, it was copied
 msgstr "apk/opkg bu Carbon kurulumunu tanımıyor (örneğin eski bir carbon-install.sh dosyaları kopyalamış). Çevrimiçi güncellemeleri açmak için en son carbon-install.sh'yi bir kez çalıştırın veya APK/IPK paketini kurun."
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Appearance"
 msgstr "Görünüm"
 
@@ -258,6 +259,7 @@ msgid "Current logo"
 msgstr "Geçerli logo"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Customize"
 msgstr "Özelleştir"
 
@@ -403,10 +405,6 @@ msgstr "Yüksek"
 msgid "Home Wi-Fi"
 msgstr "Ev Wi-Fi"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Homepage"
-msgstr "Ana sayfa"
-
 #: htdocs/luci-static/carbon/topology.js
 msgid "Idle"
 msgstr "Boşta"
@@ -549,10 +547,6 @@ msgstr "Bellek"
 msgid "Menu"
 msgstr "Menü"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Mirror prefix"
-msgstr "Yansı öneki"
-
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Move down"
 msgstr "Aşağı taşı"
@@ -694,10 +688,6 @@ msgstr "Parola"
 #: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Permission denied. Log out and log in again once after updating Carbon, then retry."
 msgstr "İzin reddedildi. Carbon'u güncelledikten sonra bir kez oturumu kapatıp yeniden açın, sonra tekrar deneyin."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Personalise the logo and update the theme without changing your router configuration."
-msgstr "Yönlendirici yapılandırmasını değiştirmeden logoyu kişiselleştirin ve temayı güncelleyin."
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Phone"

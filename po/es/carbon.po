@@ -127,6 +127,7 @@ msgid "apk/opkg has no record of this Carbon install (for example, it was copied
 msgstr "apk/opkg no tiene registro de esta instalación de Carbon (por ejemplo, la copió un carbon-install.sh antiguo). Ejecute una vez el carbon-install.sh más reciente, o instale el paquete APK/IPK, para activar las actualizaciones en línea."
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Appearance"
 msgstr "Apariencia"
 
@@ -258,6 +259,7 @@ msgid "Current logo"
 msgstr "Logotipo actual"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Customize"
 msgstr "Personalizar"
 
@@ -403,10 +405,6 @@ msgstr "Alta"
 msgid "Home Wi-Fi"
 msgstr "Wi-Fi hogar"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Homepage"
-msgstr "Página de inicio"
-
 #: htdocs/luci-static/carbon/topology.js
 msgid "Idle"
 msgstr "Inactivo"
@@ -549,10 +547,6 @@ msgstr "Memoria"
 msgid "Menu"
 msgstr "Menú"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Mirror prefix"
-msgstr "Prefijo del espejo"
-
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Move down"
 msgstr "Bajar"
@@ -694,10 +688,6 @@ msgstr "Contraseña"
 #: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Permission denied. Log out and log in again once after updating Carbon, then retry."
 msgstr "Permiso denegado. Tras actualizar Carbon, cierre sesión y vuelva a iniciarla una vez, y luego inténtelo de nuevo."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Personalise the logo and update the theme without changing your router configuration."
-msgstr "Personalice el logotipo y actualice el tema sin cambiar la configuración del router."
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Phone"

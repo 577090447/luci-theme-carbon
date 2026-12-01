@@ -1887,8 +1887,8 @@ test('settings page: buttons, links, fields and status text share one centre lin
 	for (const width of [1200, 390]) {
 		const { page, context, errors } = await open('/src/tests/fixtures/settings.html', { width });
 		await page.waitForSelector('body[data-ready]');
-		/* a status message next to the mirror field, as after saving */
-		await page.evaluate(() => { document.querySelector('#carbon-mirror').closest('.cb-update-field').querySelector('.cb-update-note').textContent = '已保存。'; });
+		/* a status message under the mirror row title, as after saving */
+		await page.evaluate(() => { document.querySelector('#carbon-mirror').closest('.cb-set-row').querySelector('.cb-update-note').textContent = '已保存。'; });
 		const rows = await page.evaluate(() => [...document.querySelectorAll('.cb-update-actions, .cb-logo-actions, .cb-update-field')].map((row) => {
 			const kids = [...row.children].filter((c) => c.offsetParent && c.getBoundingClientRect().width);
 			/* compare items on the same line only (rows may wrap on phones) */
@@ -1946,7 +1946,7 @@ test('settings page: traffic source uses the Carbon picker and saves the selecte
 			assert.deepEqual(await page.evaluate(() => requests.at(-1)), { method: 'set_traffic_source', args: ['nftables'] });
 			await page.evaluate(() => window.finishTrafficSave({}));
 			await page.waitForFunction(() => !document.getElementById('carbon-traffic-source').disabled);
-			assert.match(await field.locator('.cb-update-note').innerText(), /已保存/);
+			assert.match(await page.locator('section.cbi-section', { has: input }).locator('.cb-update-note').innerText(), /已保存/);
 			await input.click();
 			await list.press('Escape');
 			assert.equal(await list.count(), 0);

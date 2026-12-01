@@ -127,6 +127,7 @@ msgid "apk/opkg has no record of this Carbon install (for example, it was copied
 msgstr "apk/opkg ничего не знает об этой установке Carbon (например, файлы скопировал старый carbon-install.sh). Чтобы включить онлайн-обновления, один раз запустите последний carbon-install.sh или установите пакет APK/IPK."
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Appearance"
 msgstr "Оформление"
 
@@ -258,6 +259,7 @@ msgid "Current logo"
 msgstr "Текущий логотип"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Customize"
 msgstr "Настроить"
 
@@ -403,10 +405,6 @@ msgstr "Высокая"
 msgid "Home Wi-Fi"
 msgstr "Домашний Wi-Fi"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Homepage"
-msgstr "Главная страница"
-
 #: htdocs/luci-static/carbon/topology.js
 msgid "Idle"
 msgstr "Ожидание"
@@ -549,10 +547,6 @@ msgstr "Память"
 msgid "Menu"
 msgstr "Меню"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Mirror prefix"
-msgstr "Префикс зеркала"
-
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Move down"
 msgstr "Вниз"
@@ -694,10 +688,6 @@ msgstr "Пароль"
 #: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Permission denied. Log out and log in again once after updating Carbon, then retry."
 msgstr "Доступ запрещён. После обновления Carbon один раз выйдите и войдите снова, затем повторите."
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Personalise the logo and update the theme without changing your router configuration."
-msgstr "Меняйте логотип и обновляйте тему, не трогая конфигурацию роутера."
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Phone"

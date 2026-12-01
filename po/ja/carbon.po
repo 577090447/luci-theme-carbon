@@ -127,6 +127,7 @@ msgid "apk/opkg has no record of this Carbon install (for example, it was copied
 msgstr "apk/opkg にこの Carbon のインストール記録がありません（例：古い carbon-install.sh でファイルをコピーした場合）。オンライン更新を有効にするには、最新の carbon-install.sh を一度実行するか、APK/IPK パッケージをインストールしてください。"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Appearance"
 msgstr "外観"
 
@@ -258,6 +259,7 @@ msgid "Current logo"
 msgstr "現在のロゴ"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Customize"
 msgstr "カスタマイズ"
 
@@ -403,10 +405,6 @@ msgstr "高負荷"
 msgid "Home Wi-Fi"
 msgstr "ホーム Wi-Fi"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Homepage"
-msgstr "ホームページ"
-
 #: htdocs/luci-static/carbon/topology.js
 msgid "Idle"
 msgstr "待機中"
@@ -549,10 +547,6 @@ msgstr "メモリ"
 msgid "Menu"
 msgstr "メニュー"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Mirror prefix"
-msgstr "ミラーのプレフィックス"
-
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Move down"
 msgstr "下へ移動"
@@ -694,10 +688,6 @@ msgstr "パスワード"
 #: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Permission denied. Log out and log in again once after updating Carbon, then retry."
 msgstr "権限がありません。Carbon を更新した後、一度ログアウトして再ログインしてから、もう一度お試しください。"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Personalise the logo and update the theme without changing your router configuration."
-msgstr "ルーターの設定を変えずに、ロゴの変更やテーマの更新ができます。"
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Phone"

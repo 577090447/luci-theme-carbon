@@ -127,6 +127,7 @@ msgid "apk/opkg has no record of this Carbon install (for example, it was copied
 msgstr "apk/opkg 中没有这次 Carbon 安装的记录（例如由旧版 carbon-install.sh 复制文件安装）。请重新运行一次最新的 carbon-install.sh，或安装 APK/IPK 包，以启用在线升级。"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Appearance"
 msgstr "外观"
 
@@ -258,6 +259,7 @@ msgid "Current logo"
 msgstr "当前 Logo"
 
 #: htdocs/luci-static/carbon/carbon.js
+#: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Customize"
 msgstr "自定义"
 
@@ -403,10 +405,6 @@ msgstr "高负载"
 msgid "Home Wi-Fi"
 msgstr "家用无线"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Homepage"
-msgstr "首页"
-
 #: htdocs/luci-static/carbon/topology.js
 msgid "Idle"
 msgstr "空闲"
@@ -549,10 +547,6 @@ msgstr "内存"
 msgid "Menu"
 msgstr "菜单"
 
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Mirror prefix"
-msgstr "镜像前缀"
-
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Move down"
 msgstr "下移"
@@ -694,10 +688,6 @@ msgstr "管理密码"
 #: htdocs/luci-static/resources/view/system/carbon-update.js
 msgid "Permission denied. Log out and log in again once after updating Carbon, then retry."
 msgstr "没有权限。升级 Carbon 后请先退出并重新登录一次，然后重试。"
-
-#: htdocs/luci-static/resources/view/system/carbon-update.js
-msgid "Personalise the logo and update the theme without changing your router configuration."
-msgstr "自定义 Logo，在线更新主题，保留路由器配置。"
 
 #: htdocs/luci-static/carbon/carbon.js
 msgid "Phone"
