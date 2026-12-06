@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="10" y1="2" x2="56" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#707EFF"/>
+      <stop offset="46%" stop-color="#4F5BEA"/>
+      <stop offset="100%" stop-color="#292FA8"/>
+    </linearGradient>
+
+    <linearGradient id="rim" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#70B8FF"/>
+      <stop offset="100%" stop-color="#8A5CFF"/>
+    </linearGradient>
+
+    <linearGradient id="body" x1="0" y1="38" x2="0" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2A3655"/>
+      <stop offset="100%" stop-color="#0B1021"/>
+    </linearGradient>
+
+    <clipPath id="cb-logo-sq">
+      <rect width="64" height="64" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <!-- 背景与圆角边框 -->
+  <g clip-path="url(#cb-logo-sq)">
+    <rect width="64" height="64" fill="url(#bg)"/>
+    <rect x=".75" y=".75" width="62.5" height="62.5" rx="15.25" fill="none" stroke="url(#rim)" stroke-width="2"/>
+  </g>
+
+  <g transform="translate(0, 2)">
+    <!-- 左侧天线：更细、更贴机身 -->
+    <rect x="14.8" y="23" width="2.4" height="15" rx="1.2" fill="#0B1021"/>
+
+    <!-- 右侧天线：更细、更贴机身 -->
+    <rect x="46.8" y="23" width="2.4" height="15" rx="1.2" fill="#0B1021"/>
+
+    <!-- WiFi 信号：居中摆正，稍微上移 -->
+    <path d="M26.5 18 Q32 13 37.5 18" fill="none" stroke="#EAF3FF" stroke-width="2.4" stroke-linecap="round" opacity="0.85"/>
+    <path d="M28 21 Q32 17.5 36 21" fill="none" stroke="#EAF3FF" stroke-width="2.4" stroke-linecap="round" opacity="0.75"/>
+    <path d="M29.3 24 Q32 21.5 34.7 24" fill="none" stroke="#EAF3FF" stroke-width="2.4" stroke-linecap="round" opacity="0.65"/>
+    <circle cx="32" cy="27.2" r="1.7" fill="#EAF3FF" opacity="0.85"/>
+
+    <!-- 机身：更扁平 -->
+    <rect x="8" y="38.5" width="48" height="9" rx="2.8" fill="url(#body)"/>
+
+    <!-- 脚垫 -->
+    <rect x="12" y="47.8" width="5" height="1.4" rx="0.5" fill="#0B1021"/>
+    <rect x="47" y="47.8" width="5" height="1.4" rx="0.5" fill="#0B1021"/>
+
+    <!-- 绿色指示灯 -->
+    <circle cx="27" cy="43.2" r="1.25" fill="#00FF66"/>
+    <circle cx="32" cy="43.2" r="1.25" fill="#00FF66"/>
+    <circle cx="37" cy="43.2" r="1.25" fill="#00FF66"/>
+  </g>
+</svg>
