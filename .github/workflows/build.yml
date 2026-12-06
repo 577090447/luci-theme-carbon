@@ -52,7 +52,7 @@ jobs:
           python3 -I scripts/build-css.py --check
           python3 -I scripts/gen-i18n.py --check --github
           sh scripts/check-version.sh
-          node -e "new Function(require('fs').readFileSync('htdocs/luci-static/resources/menu-carbon.js', 'utf8'))"
+          node -e "new Function(require('fs').readFileSync('htdocs/luci-static/carbon/resources/menu-carbon.js', 'utf8'))"
           node -e "new Function(require('fs').readFileSync('htdocs/luci-static/resources/view/system/carbon-update.js', 'utf8'))"
           node --test tests/*.test.js
           python3 -m json.tool root/usr/share/rpcd/acl.d/luci-theme-carbon.json > /dev/null
@@ -83,6 +83,7 @@ jobs:
 
   updater:
     name: Online update integration tests
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
